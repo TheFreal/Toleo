@@ -7,6 +7,12 @@ data class KindleHighlight(
     /** Kindle location range; only used to order highlights and attach notes. */
     val locationStart: Int?,
     val locationEnd: Int?,
+    /**
+     * Likely stale: My Clippings.txt is append-only, so a highlight that was later deleted, moved or
+     * re-extracted at a shifted position after a book update stays in it. Such entries overlap a
+     * later clipping at the same location without being part of it. They start unticked in the review.
+     */
+    val suspicious: Boolean = false,
 )
 
 data class KindleBook(
@@ -23,9 +29,10 @@ data class KindleBook(
  * Entries are separated by `==========` lines; each has a `Title (Author)` line, a metadata
  * line (`- Your Highlight on page 12 | Location 170-172 | Added on …`, or the German
  * `- Ihre Markierung bei Position 170-172 | Hinzugefügt am …`), a blank line, and the text.
- * Bookmarks carry no text and are dropped. When a highlight is edited, Kindle appends a new
- * entry and keeps the old one, so a highlight contained in a later one at an overlapping
- * location is dropped. A note is attached to the highlight whose location range ends at or
+ * Bookmarks carry no text and are dropped. When a highlight is resized, Kindle appends a new
+ * entry and keeps the old one, so of two overlapping clippings where one contains the other,
+ * only the later one is kept. Other overlaps are flagged [KindleHighlight.suspicious]. A note
+ * is attached to the highlight whose location range ends at or
  * contains the note's location.
  */
 object KindleClippings {
@@ -96,11 +103,11 @@ object KindleClippings {
 
     private fun buildBook(title: String, author: String?, entries: List<Entry>): KindleBook {
         val raw = entries.filter { it.kind == Kind.HIGHLIGHT }
-        // Drop superseded versions of edited highlights.
+        // Drop superseded versions of resized highlights: entries are in the order they were made,
+        // so of two overlapping clippings where one contains the other, the later one is current.
         val highlights = raw.filterIndexed { i, h ->
             raw.withIndex().none { (j, other) ->
-                j != i && overlaps(h, other) && other.text.length >= h.text.length && other.text.contains(h.text) &&
-                    (other.text.length > h.text.length || j > i)
+                j > i && overlaps(h, other) && (other.text.contains(h.text) || h.text.contains(other.text))
             }
         }.toMutableList()
         val notes = mutableMapOf<Int, MutableList<String>>()
@@ -116,7 +123,8 @@ object KindleClippings {
             title = title,
             author = author,
             highlights = highlights.mapIndexed { i, h ->
-                KindleHighlight(h.text, notes[i]?.joinToString("\n\n"), h.start, h.end)
+                val stale = highlights.withIndex().any { (j, other) -> j > i && overlaps(h, other) && !other.text.contains(h.text) }
+                KindleHighlight(h.text, notes[i]?.joinToString("\n\n"), h.start, h.end, suspicious = stale)
             }.sortedBy { it.locationStart ?: Int.MAX_VALUE },
             looseNotes = loose,
         )

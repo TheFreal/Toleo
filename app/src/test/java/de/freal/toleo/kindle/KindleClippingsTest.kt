@@ -86,4 +86,37 @@ class KindleClippingsTest {
         assertEquals("Some Document", title)
         assertNull(author)
     }
+
+    @Test fun shiftedClippingIsFlagged() {
+        val raw = """
+            Book (A, B)
+            - Your Highlight on Location 100-102 | Added on Monday, 2 January 2023 09:00:00
+
+            ered opinion. Six days into what should be
+            ==========
+            Book (A, B)
+            - Your Highlight on Location 100-103 | Added on Monday, 2 January 2023 09:05:00
+
+            That's my considered opinion.
+            ==========
+            Book (A, B)
+            - Your Highlight on Location 300-301 | Added on Monday, 2 January 2023 09:10:00
+
+            A later, unrelated highlight.
+            ==========
+            Book (A, B)
+            - Your Highlight on Location 500-502 | Added on Monday, 2 January 2023 09:20:00
+
+            I shrank this one
+            ==========
+            Book (A, B)
+            - Your Highlight on Location 500-501 | Added on Monday, 2 January 2023 09:21:00
+
+            I shrank
+            ==========
+        """.trimIndent()
+        val hl = KindleClippings.parse(raw).single().highlights
+        assertEquals(listOf("ered opinion. Six days into what should be", "That's my considered opinion.", "A later, unrelated highlight.", "I shrank"), hl.map { it.text })
+        assertEquals(listOf(true, false, false, false), hl.map { it.suspicious })
+    }
 }

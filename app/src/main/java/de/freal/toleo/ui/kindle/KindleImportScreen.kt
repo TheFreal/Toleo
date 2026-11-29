@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -40,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -49,6 +51,7 @@ import de.freal.toleo.kindle.ImportReport
 import de.freal.toleo.kindle.KindleBook
 import de.freal.toleo.kindle.KindleClippings
 import de.freal.toleo.kindle.KindleImporter
+import de.freal.toleo.kindle.KindleNotebook
 import de.freal.toleo.sync.SyncStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,8 +59,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** A Kindle book and the library book its highlights go into (null: skipped). */
-data class ImportRow(val kindle: KindleBook, val target: BookEntity?)
+/**
+ * A Kindle book, the library book its highlights go into (null: skipped), and the indexes of
+ * highlights the user unticked. Suspicious clippings start unticked.
+ */
+data class ImportRow(
+    val kindle: KindleBook,
+    val target: BookEntity?,
+    val excluded: Set<Int> = kindle.highlights.indices.filter { kindle.highlights[it].suspicious }.toSet(),
+) {
+    val selected: KindleBook get() = kindle.copy(highlights = kindle.highlights.filterIndexed { i, _ -> i !in excluded })
+}
 
 sealed interface ImportPhase {
     data object PickFile : ImportPhase
@@ -78,8 +90,10 @@ class KindleImportViewModel(private val container: AppContainer) : ViewModel() {
             val text = withContext(Dispatchers.IO) {
                 context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() } ?: error("Can't read the file")
             }
-            val books = withContext(Dispatchers.Default) { KindleClippings.parse(text) }
-            if (books.isEmpty()) error("No highlights found. Is this a Kindle “My Clippings.txt”?")
+            val books = withContext(Dispatchers.Default) {
+                if (KindleNotebook.looksLikeJson(text)) KindleNotebook.parse(text) else KindleClippings.parse(text)
+            }
+            if (books.isEmpty()) error("No highlights found. Pick a Kindle “My Clippings.txt” or a Bookcision JSON export.")
             val library = container.kindle.candidates()
             candidates.value = library
             rows.value = books.map { ImportRow(it, KindleImporter.bestMatch(it, library)) }
@@ -92,14 +106,21 @@ class KindleImportViewModel(private val container: AppContainer) : ViewModel() {
         list.toMutableList().also { it[index] = it[index].copy(target = target) }
     }
 
+    fun setIncluded(row: Int, highlight: Int, included: Boolean) = rows.update { list ->
+        list.toMutableList().also {
+            val r = it[row]
+            it[row] = r.copy(excluded = if (included) r.excluded - highlight else r.excluded + highlight)
+        }
+    }
+
     fun runImport() = viewModelScope.launch {
-        val selected = rows.value.filter { it.target != null }
+        val selected = rows.value.filter { it.target != null && it.selected.highlights.isNotEmpty() }
         val reports = mutableListOf<ImportReport>()
         for (row in selected) {
             val target = row.target!!
-            phase.value = ImportPhase.Running(row.kindle.title, 0, row.kindle.highlights.size)
+            phase.value = ImportPhase.Running(row.kindle.title, 0, row.selected.highlights.size)
             reports += runCatching {
-                container.kindle.importBook(row.kindle, target) { done, total ->
+                container.kindle.importBook(row.selected, target) { done, total ->
                     phase.value = ImportPhase.Running(row.kindle.title, done, total)
                 }
             }.getOrElse {
@@ -145,11 +166,14 @@ fun KindleImportScreen(vm: KindleImportViewModel, onBack: () -> Unit) {
                 when (val p = phase) {
                     ImportPhase.PickFile -> {
                         Text(
-                            "Connect your Kindle by USB and copy documents/My Clippings.txt to this phone, then pick it here. " +
+                            "Pick a Bookcision JSON export of your Kindle Notebook (read.amazon.com/notebook), or My Clippings.txt " +
+                                "from the Kindle's documents folder. The Notebook has only your current highlights but covers only " +
+                                "books bought from Amazon. My Clippings.txt also keeps deleted and shifted clippings; likely stale " +
+                                "ones start unticked in the review. " +
                                 "Each highlight is looked up by its text in the matching tolino book and saved as a tolino highlight, " +
                                 "with its Kindle note if it has one. Books in a different edition or translation will match poorly.",
                         )
-                        Button(onClick = { picker.launch(arrayOf("text/plain", "*/*")) }) { Text("Choose My Clippings.txt") }
+                        Button(onClick = { picker.launch(arrayOf("text/plain", "application/json", "*/*")) }) { Text("Choose file") }
                     }
                     ImportPhase.Review -> Review(vm)
                     is ImportPhase.Running -> {
@@ -179,13 +203,14 @@ private fun Review(vm: KindleImportViewModel) {
     val rows by vm.rows.collectAsState()
     val candidates by vm.candidates.collectAsState()
     var choosing by remember { mutableStateOf<Int?>(null) }
-    val selected = rows.filter { it.target != null }
+    var reviewing by remember { mutableStateOf<Int?>(null) }
+    val selected = rows.filter { it.target != null && it.selected.highlights.isNotEmpty() }
     Text(
         "${rows.size} Kindle books. Tap a book to change where its highlights go, or to skip it.",
         style = MaterialTheme.typography.bodyMedium,
     )
     Button(onClick = vm::runImport, enabled = selected.isNotEmpty()) {
-        Text("Import ${selected.sumOf { it.kindle.highlights.size }} highlights from ${selected.size} books")
+        Text("Import ${selected.sumOf { it.selected.highlights.size }} highlights from ${selected.size} books")
     }
     LazyColumn(Modifier.fillMaxWidth()) {
         itemsIndexed(rows) { i, row ->
@@ -196,7 +221,7 @@ private fun Review(vm: KindleImportViewModel) {
                     Text(
                         listOfNotNull(
                             row.kindle.author,
-                            "${row.kindle.highlights.size} highlights",
+                            "${row.selected.highlights.size} of ${row.kindle.highlights.size} highlights",
                             row.target?.let { "→ ${it.title}" } ?: "→ not imported",
                         ).joinToString(" · "),
                         color = if (row.target == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -229,6 +254,40 @@ private fun Review(vm: KindleImportViewModel) {
                 }
             },
             confirmButton = { TextButton(onClick = { choosing = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { reviewing = i; choosing = null }) { Text("Review highlights") } },
+        )
+    }
+
+    reviewing?.let { i ->
+        val row = rows[i]
+        AlertDialog(
+            onDismissRequest = { reviewing = null },
+            title = { Text(row.kindle.title) },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 480.dp)) {
+                    if (row.kindle.highlights.any { it.suspicious }) {
+                        item {
+                            Text(
+                                "Unticked: clippings that overlap a later one at the same location, usually deleted or shifted highlights.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    itemsIndexed(row.kindle.highlights) { h, hl ->
+                        val included = h !in row.excluded
+                        ListItem(
+                            modifier = Modifier.clickable { vm.setIncluded(i, h, !included) },
+                            leadingContent = { Checkbox(checked = included, onCheckedChange = { vm.setIncluded(i, h, it) }) },
+                            headlineContent = { Text(hl.text, maxLines = 4, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = {
+                                Text(listOfNotNull(hl.locationStart?.let { "Location $it" }, hl.note?.let { "Note: $it" }).joinToString(" · "))
+                            },
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { reviewing = null }) { Text("Done") } },
         )
     }
 }
