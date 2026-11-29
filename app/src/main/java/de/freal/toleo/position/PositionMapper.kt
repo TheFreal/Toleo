@@ -85,6 +85,38 @@ class PositionMapper(private val publication: Publication) {
         )
     }
 
+    /**
+     * Places [quote] in the book by fuzzy matching, for highlights whose position is known only
+     * in another format (Kindle locations). Returns null when nothing scores above [threshold].
+     */
+    suspend fun locateQuote(quote: String, threshold: Double = FuzzyLocator.DEFAULT_THRESHOLD): Pair<MappedRange, FuzzyMatch>? {
+        val (links, locator) = fuzzy()
+        val match = locator.locate(quote, threshold) ?: return null
+        val link = links[match.doc]
+        val idx = index(link) ?: return null
+        val href = tolinoHref(link)
+        val (sSteps, sOff) = idx.pathFor(match.start) ?: return null
+        val (eSteps, eOff) = idx.pathFor(match.end) ?: return null
+        return MappedRange(
+            start = TolinoPoint(href, sSteps, sOff).toString(),
+            end = TolinoPoint(href, eSteps, eOff).toString(),
+            locator = quoteLocator(link, idx, match.start, match.end),
+            progression = match.progression,
+        ) to match
+    }
+
+    private var fuzzyCache: Pair<List<Link>, FuzzyLocator>? = null
+
+    private suspend fun fuzzy(): Pair<List<Link>, FuzzyLocator> {
+        fuzzyCache?.let { return it }
+        val docs = publication.readingOrder.mapNotNull { link -> index(link)?.let { link to it } }
+        val built = withContext(Dispatchers.Default) {
+            docs.map { it.first } to FuzzyLocator(docs.map { (_, idx) -> idx.text to idx.nodeStarts })
+        }
+        fuzzyCache = built
+        return built
+    }
+
     /** Short text excerpt at a locator, used as the `name` of page bookmarks. */
     suspend fun excerptAt(locator: Locator, length: Int = 80): String? {
         val link = linkFor(locator.href.toString()) ?: return null

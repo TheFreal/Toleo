@@ -49,6 +49,7 @@ class AppContainer(context: Context) {
     val readium = ReadiumServices(context)
     val library = LibraryRepository(context, db, api)
     val reading = ReadingRepository(db)
+    val kindle = de.freal.toleo.kindle.KindleImporter(db, library, reading, readium)
 
     /** The publication handed from the library to [de.freal.toleo.reader.ReaderActivity]. */
     @Volatile var readerSession: ReaderSession? = null

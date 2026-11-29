@@ -66,6 +66,7 @@ private object Routes {
     const val LOGIN = "login"
     const val LIBRARY = "library"
     const val ACCOUNT = "account?problem={problem}"
+    const val KINDLE_IMPORT = "kindle-import"
     fun account(problem: String? = null) = "account?problem=" + android.net.Uri.encode(problem.orEmpty())
 }
 
@@ -109,11 +110,16 @@ private fun ToleoNav(container: AppContainer) {
                 deviceProblem = problem,
                 onBack = { if (!nav.popBackStack()) nav.navigateClearing(Routes.LIBRARY) },
                 onRegistered = { nav.navigateClearing(Routes.LIBRARY) },
+                onKindleImport = { nav.navigate(Routes.KINDLE_IMPORT) },
                 onLoggedOut = {
                     SyncWorker.cancelAll(context.applicationContext)
                     nav.navigateClearing(Routes.LOGIN)
                 },
             )
+        }
+        composable(Routes.KINDLE_IMPORT) {
+            val vm = viewModel { de.freal.toleo.ui.kindle.KindleImportViewModel(container) }
+            de.freal.toleo.ui.kindle.KindleImportScreen(vm = vm, onBack = { nav.popBackStack() })
         }
     }
 }

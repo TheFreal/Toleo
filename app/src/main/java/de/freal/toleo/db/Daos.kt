@@ -80,6 +80,9 @@ interface AnnotationDao {
     @Query("SELECT * FROM annotation WHERE id = :id")
     suspend fun get(id: String): AnnotationEntity?
 
+    @Query("SELECT * FROM annotation WHERE publicationId = :pubId AND deleted = 0")
+    suspend fun forPublication(pubId: String): List<AnnotationEntity>
+
     @Query("SELECT * FROM annotation WHERE publicationId = :pubId AND serverId = :serverId LIMIT 1")
     suspend fun byServerId(pubId: String, serverId: String): AnnotationEntity?
 
