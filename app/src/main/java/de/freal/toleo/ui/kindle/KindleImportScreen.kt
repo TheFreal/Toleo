@@ -49,9 +49,8 @@ import de.freal.toleo.AppContainer
 import de.freal.toleo.db.BookEntity
 import de.freal.toleo.kindle.ImportReport
 import de.freal.toleo.kindle.KindleBook
-import de.freal.toleo.kindle.KindleClippings
 import de.freal.toleo.kindle.KindleImporter
-import de.freal.toleo.kindle.KindleNotebook
+import de.freal.toleo.kindle.Bookcision
 import de.freal.toleo.sync.SyncStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,14 +58,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * A Kindle book, the library book its highlights go into (null: skipped), and the indexes of
- * highlights the user unticked. Suspicious clippings start unticked.
- */
+/** A Kindle book, the library book its highlights go into (null: skipped), and the highlights the user unticked. */
 data class ImportRow(
     val kindle: KindleBook,
     val target: BookEntity?,
-    val excluded: Set<Int> = kindle.highlights.indices.filter { kindle.highlights[it].suspicious }.toSet(),
+    val excluded: Set<Int> = emptySet(),
 ) {
     val selected: KindleBook get() = kindle.copy(highlights = kindle.highlights.filterIndexed { i, _ -> i !in excluded })
 }
@@ -84,16 +80,27 @@ class KindleImportViewModel(private val container: AppContainer) : ViewModel() {
     val candidates = MutableStateFlow<List<BookEntity>>(emptyList())
     val message = MutableStateFlow<String?>(null)
 
-    fun load(context: Context, uri: Uri) = viewModelScope.launch {
+    /** Reads every picked export, merging books that appear in several files. Files that fail are listed, the rest load. */
+    fun load(context: Context, uris: List<Uri>) = viewModelScope.launch {
         message.value = null
         runCatching {
-            val text = withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() } ?: error("Can't read the file")
+            val problems = mutableListOf<String>()
+            val parsed = withContext(Dispatchers.IO) {
+                uris.flatMap { uri ->
+                    val name = displayName(context, uri)
+                    runCatching {
+                        val text = context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() }
+                            ?: error("can't read the file")
+                        Bookcision.parse(name, text).also { if (it.isEmpty()) error("no highlights found") }
+                    }.getOrElse {
+                        problems += if (it is Bookcision.UnsupportedFormat) it.message.orEmpty() else "${name ?: uri.lastPathSegment}: ${it.message}"
+                        emptyList()
+                    }
+                }
             }
-            val books = withContext(Dispatchers.Default) {
-                if (KindleNotebook.looksLikeJson(text)) KindleNotebook.parse(text) else KindleClippings.parse(text)
-            }
-            if (books.isEmpty()) error("No highlights found. Pick a Kindle “My Clippings.txt” or a Bookcision JSON export.")
+            val books = KindleBook.merge(parsed)
+            message.value = problems.takeIf { it.isNotEmpty() }?.joinToString("\n")
+            if (books.isEmpty()) return@launch
             val library = container.kindle.candidates()
             candidates.value = library
             rows.value = books.map { ImportRow(it, KindleImporter.bestMatch(it, library)) }
@@ -101,6 +108,11 @@ class KindleImportViewModel(private val container: AppContainer) : ViewModel() {
             phase.value = ImportPhase.Review
         }.onFailure { message.value = it.message ?: it.javaClass.simpleName }
     }
+
+    private fun displayName(context: Context, uri: Uri): String? =
+        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
 
     fun setTarget(index: Int, target: BookEntity?) = rows.update { list ->
         list.toMutableList().also { it[index] = it[index].copy(target = target) }
@@ -144,8 +156,8 @@ fun KindleImportScreen(vm: KindleImportViewModel, onBack: () -> Unit) {
     val phase by vm.phase.collectAsState()
     val message by vm.message.collectAsState()
     val context = LocalContext.current
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { vm.load(context, it) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) vm.load(context, uris)
     }
 
     Scaffold(
@@ -166,14 +178,11 @@ fun KindleImportScreen(vm: KindleImportViewModel, onBack: () -> Unit) {
                 when (val p = phase) {
                     ImportPhase.PickFile -> {
                         Text(
-                            "Pick a Bookcision JSON export of your Kindle Notebook (read.amazon.com/notebook), or My Clippings.txt " +
-                                "from the Kindle's documents folder. The Notebook has only your current highlights but covers only " +
-                                "books bought from Amazon. My Clippings.txt also keeps deleted and shifted clippings; likely stale " +
-                                "ones start unticked in the review. " +
+                            "Pick one or more Bookcision exports of your Kindle Notebook (read.amazon.com/notebook). " +
                                 "Each highlight is looked up by its text in the matching tolino book and saved as a tolino highlight, " +
                                 "with its Kindle note if it has one. Books in a different edition or translation will match poorly.",
                         )
-                        Button(onClick = { picker.launch(arrayOf("text/plain", "application/json", "*/*")) }) { Text("Choose file") }
+                        Button(onClick = { picker.launch(arrayOf("text/plain", "application/json", "text/xml", "application/xml", "*/*")) }) { Text("Choose files") }
                     }
                     ImportPhase.Review -> Review(vm)
                     is ImportPhase.Running -> {
@@ -265,15 +274,6 @@ private fun Review(vm: KindleImportViewModel) {
             title = { Text(row.kindle.title) },
             text = {
                 LazyColumn(Modifier.heightIn(max = 480.dp)) {
-                    if (row.kindle.highlights.any { it.suspicious }) {
-                        item {
-                            Text(
-                                "Unticked: clippings that overlap a later one at the same location, usually deleted or shifted highlights.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
                     itemsIndexed(row.kindle.highlights) { h, hl ->
                         val included = h !in row.excluded
                         ListItem(

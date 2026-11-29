@@ -23,7 +23,7 @@ Or open the folder in Android Studio and run the `app` configuration.
 3. Tap a book to download and open it. Long-press a book for download/remove, finished, or delete (uploads).
 4. In the reader: tap the left/right edge or use the volume keys to turn pages; tap the centre for the toolbar; long-press text for **Highlight** / **Note**; tap a highlight to edit it.
 5. EPUBs from other apps can be opened with "Open with Toleo". These are read locally and never synced.
-6. Kindle highlights: under Account & devices, **Import Kindle highlights** and pick a Bookcision JSON export of the Kindle Notebook (read.amazon.com/notebook; current highlights only, Amazon-bought books only) or `My Clippings.txt` from the Kindle's `documents` folder. My Clippings.txt is append-only and keeps deleted and shifted clippings; those that overlap a later clipping start unticked under **Review highlights**. Each Kindle book is matched to a library book by title, which you can change. Every highlight is located by fuzzy-matching its text in the EPUB, since Kindle locations don't map to EPUB positions, and saved as a tolino highlight with its Kindle note. Running it again skips highlights that are already there.
+6. Kindle highlights: under Account & devices, **Import Kindle highlights** and pick one or more Bookcision exports of the Kindle Notebook (read.amazon.com/notebook; Amazon-bought books only). Books that appear in several files are merged, and single highlights can be unticked under **Review highlights**. Each Kindle book is matched to a library book by title, which you can change. Every highlight is located by fuzzy-matching its text in the EPUB, since Kindle locations don't map to EPUB positions, and saved as a tolino highlight with its Kindle note. Running it again skips highlights that are already there.
 
 Positions are saved locally as you read and pushed when you leave a book, on pull-to-refresh, and every 30 minutes.
 
@@ -45,7 +45,7 @@ app/src/main/java/de/freal/toleo/
   position/   TextIndex/TolinoPoint (point paths ↔ text offsets), PositionMapper (↔ Readium Locator)
   library/    library/reading repositories, DRM detection, Readium opener
   reader/     ReaderActivity, ReaderScreen, page flip, preferences
-  kindle/     My Clippings.txt and Notebook (Bookcision) parsers, highlight importer
+  kindle/     Bookcision export parsers, highlight importer
   ui/         login, library, account, Kindle import screens
 app/src/main/assets/partners.json   partner URLs and IDs (edit here when they change)
 ```
