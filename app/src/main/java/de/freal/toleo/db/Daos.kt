@@ -43,6 +43,10 @@ interface BookDao {
     @Query("UPDATE book SET pinnedAt = :time WHERE publicationId = :id")
     suspend fun setPinnedAt(id: String, time: Long?)
 
+    /** Details the user changed here; [BookEntity.detailsEdited] keeps a refresh from undoing them. */
+    @Query("UPDATE book SET title = :title, authors = :authors, publisher = :publisher, detailsEdited = 1 WHERE publicationId = :id")
+    suspend fun setDetails(id: String, title: String, authors: String, publisher: String?)
+
     @Query("UPDATE book SET localCover = :cover WHERE publicationId = :id")
     suspend fun setLocalCover(id: String, cover: String?)
 
@@ -79,6 +83,9 @@ interface AnnotationDao {
 
     @Query("SELECT * FROM annotation WHERE id = :id")
     suspend fun get(id: String): AnnotationEntity?
+
+    @Query("SELECT * FROM annotation WHERE publicationId = :pubId AND deleted = 0")
+    suspend fun forPublication(pubId: String): List<AnnotationEntity>
 
     @Query("SELECT * FROM annotation WHERE publicationId = :pubId AND serverId = :serverId LIMIT 1")
     suspend fun byServerId(pubId: String, serverId: String): AnnotationEntity?

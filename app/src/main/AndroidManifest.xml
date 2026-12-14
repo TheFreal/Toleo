@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Background uploads run as a foreground service with a progress notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".ToleoApp"
@@ -14,10 +19,17 @@
         android:theme="@style/Theme.Toleo"
         android:enableOnBackInvokedCallback="true">
 
+        <!-- Keep android:screenOrientation="fullUser" honored on large screens (Android 16/17 ignore it otherwise),
+             so all four rotations, upside down included, work on the unfolded Fold. Only effective at targetSdk 36. -->
+        <property
+            android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY"
+            android:value="true" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:resizeableActivity="true"
+            android:screenOrientation="fullUser"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|density"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -33,6 +45,21 @@
                 <data android:scheme="file" />
                 <data android:mimeType="application/epub+zip" />
             </intent-filter>
+            <!-- Adobe loan tokens (.acsm), so Toleo can say why it can't open them. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/vnd.adobe.adept+xml" />
+            </intent-filter>
+            <!-- "Share" an EPUB (e.g. a DRM-free Libby download) to Toleo. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/epub+zip" />
+            </intent-filter>
         </activity>
 
         <!-- Handles fold/unfold without recreation so the open book isn't reloaded; Readium re-paginates. -->
@@ -40,7 +67,23 @@
             android:name=".reader.ReaderActivity"
             android:exported="false"
             android:resizeableActivity="true"
+            android:screenOrientation="fullUser"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|density|keyboardHidden" />
+
+        <!-- PDFs, mainly comics and graphic novels: page by page, with spreads on wide screens. -->
+        <activity
+            android:name=".pdf.PdfReaderActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:screenOrientation="fullUser"
+            android:theme="@style/Theme.Toleo"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|density|keyboardHidden" />
+
+        <!-- WorkManager's foreground service, used by uploads (UploadWorker). -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
 
         <!-- Home screen widget: the book currently being read. -->
         <receiver

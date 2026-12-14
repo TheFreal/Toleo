@@ -42,6 +42,11 @@ data class BookEntity(
      * was checked and has no cover; null when it hasn't been checked yet.
      */
     val localCover: String? = null,
+    /**
+     * Title, authors and publisher were changed here ("Edit details"). A library refresh keeps them
+     * until the cloud inventory lists the same values, as it may lag behind or not reflect the edit.
+     */
+    @ColumnInfo(defaultValue = "0") val detailsEdited: Boolean = false,
 )
 
 /** Reading position: the Tolino `bookmark` item, one per publication. */

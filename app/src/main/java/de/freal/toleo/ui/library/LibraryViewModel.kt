@@ -9,6 +9,10 @@ import de.freal.toleo.db.BookWithState
 import de.freal.toleo.db.DrmStatus
 import de.freal.toleo.library.EpubMeta
 import de.freal.toleo.library.UploadDraft
+import de.freal.toleo.library.UploadWorker
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import kotlinx.coroutines.flow.map
 import de.freal.toleo.reader.ReaderSession
 import de.freal.toleo.sync.SyncStatus
 import de.freal.toleo.tolino.NeedsLoginException
@@ -104,6 +108,7 @@ fun LibraryState.selectionActions(): SelectionActions {
 sealed interface LibraryEvent {
     data object OpenReader : LibraryEvent
     data class OpenExternal(val file: File, val mimeType: String) : LibraryEvent
+    data class OpenPdf(val publicationId: String) : LibraryEvent
     data class Protected(val book: BookWithState) : LibraryEvent
     data class Message(val text: String) : LibraryEvent
     /** Books left "Recently opened"; the screen offers Undo. */
@@ -114,7 +119,13 @@ sealed interface LibraryEvent {
 
 private data class Params(val filter: LibraryFilter, val collection: String?, val query: String, val sort: SortChoice)
 
-class LibraryViewModel(private val container: AppContainer, appContext: android.content.Context) : ViewModel() {
+/** A background upload as the library shows it. [progress] is the share sent; [processing]: sent, the cloud is taking it in. */
+data class UploadUi(val id: java.util.UUID, val title: String, val waiting: Boolean, val processing: Boolean, val progress: Float)
+
+/** "Edit details" open for [book], starting from [meta]. */
+data class EditDraft(val book: BookWithState, val meta: EpubMeta)
+
+class LibraryViewModel(private val container: AppContainer, private val appContext: android.content.Context) : ViewModel() {
     private val library = container.library
     private val filter = MutableStateFlow(LibraryFilter.ALL)
     private val collection = MutableStateFlow<String?>(null)
@@ -405,7 +416,7 @@ class LibraryViewModel(private val container: AppContainer, appContext: android.
                     entity.drm == DrmStatus.ADOBE || entity.drm == DrmStatus.LCP -> _events.send(LibraryEvent.Protected(book))
                     entity.format == "PDF" -> {
                         library.markOpened(entity.publicationId)
-                        _events.send(LibraryEvent.OpenExternal(File(entity.localPath!!), "application/pdf"))
+                        _events.send(LibraryEvent.OpenPdf(entity.publicationId))
                     }
                     else -> {
                         // Pull remote positions/annotations first so we open where the user left off elsewhere.
@@ -425,19 +436,33 @@ class LibraryViewModel(private val container: AppContainer, appContext: android.
         }
     }
 
-    /** A picked file waiting for the user to check or edit its metadata before it is uploaded. */
-    val uploadDraft = MutableStateFlow<UploadDraft?>(null)
-
-    /** Stages the picked file; EPUBs with editable metadata wait for [confirmUpload], everything else uploads at once. */
-    fun startUpload(uri: Uri) = launchCatching("Upload failed") {
-        val draft = library.stageUpload(uri)
-        if (draft.meta == null) finishUpload(draft, null) else uploadDraft.value = draft
+    /** Hands a downloaded PDF to another app ("Open with another app" in its menu). */
+    fun openPdfElsewhere(book: BookWithState) = launchCatching("Could not open") {
+        val path = book.localPath ?: library.download(book.publicationId).absolutePath
+        _events.send(LibraryEvent.OpenExternal(File(path), "application/pdf"))
     }
 
-    fun confirmUpload(edits: EpubMeta) {
+    /** A picked file waiting for the user to check or edit its details before it is uploaded. */
+    val uploadDraft = MutableStateFlow<UploadDraft?>(null)
+
+    /** Stages the picked file and shows the details form; the upload starts from [confirmUpload]. */
+    fun startUpload(uri: Uri) = launchCatching("Upload failed") {
+        uploadDraft.value = library.stageUpload(uri)
+    }
+
+    /** Hands the staged file to [UploadWorker], which uploads it in the background with a progress notification. */
+    fun confirmUpload(edits: EpubMeta?, cover: Uri?) {
         val draft = uploadDraft.value ?: return
         uploadDraft.value = null
-        launchCatching("Upload failed") { finishUpload(draft, edits) }
+        launchCatching("Upload failed") {
+            val coverFile = try {
+                cover?.let { library.stageCover(it) }
+            } catch (e: Exception) {
+                library.discardStaged(draft)
+                throw e
+            }
+            UploadWorker.enqueueFile(appContext, draft, edits, coverFile)
+        }
     }
 
     fun cancelUpload() {
@@ -445,10 +470,69 @@ class LibraryViewModel(private val container: AppContainer, appContext: android.
         uploadDraft.value = null
     }
 
-    private suspend fun finishUpload(draft: UploadDraft, edits: EpubMeta?) {
-        _events.send(LibraryEvent.Message("Uploading…"))
-        library.uploadStaged(draft, edits)
-        _events.send(LibraryEvent.Message("Upload finished"))
+    /** Uploads running or waiting for the network, oldest first. */
+    val uploads: StateFlow<List<UploadUi>> = WorkManager.getInstance(appContext).getWorkInfosByTagFlow(UploadWorker.TAG)
+        .map { infos ->
+            reportFinished(infos)
+            infos.filter { !it.state.isFinished }.map { info ->
+                val progress = info.progress.getFloat(UploadWorker.KEY_PROGRESS, 0f)
+                UploadUi(
+                    id = info.id,
+                    title = info.progress.getString(UploadWorker.KEY_DISPLAY) ?: "Book",
+                    waiting = info.state != WorkInfo.State.RUNNING,
+                    processing = progress == UploadWorker.PROCESSING,
+                    progress = progress.coerceAtLeast(0f),
+                )
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Uploads seen unfinished, so their end is announced once (and old finished ones aren't). */
+    private val watchedUploads = HashSet<java.util.UUID>()
+
+    private fun reportFinished(infos: List<WorkInfo>) {
+        for (info in infos) {
+            if (!info.state.isFinished) {
+                watchedUploads += info.id
+            } else if (watchedUploads.remove(info.id)) {
+                val name = info.outputData.getString(UploadWorker.KEY_DISPLAY) ?: "the book"
+                val text = when (info.state) {
+                    WorkInfo.State.SUCCEEDED -> info.outputData.getString(UploadWorker.KEY_WARNING) ?: "Uploaded “$name”"
+                    WorkInfo.State.FAILED -> "Upload failed: " + (info.outputData.getString(UploadWorker.KEY_ERROR) ?: "unknown error")
+                    else -> "Upload of “$name” cancelled"
+                }
+                _events.trySend(LibraryEvent.Message(text))
+            }
+        }
+    }
+
+    /** The upload whose details are being edited. */
+    val editDraft = MutableStateFlow<EditDraft?>(null)
+
+    fun startEdit(book: BookWithState) = launchCatching("Could not load the details") {
+        val meta = library.details(book.publicationId) ?: return@launchCatching
+        editDraft.value = EditDraft(book, meta)
+    }
+
+    fun cancelEdit() { editDraft.value = null }
+
+    /** Saves the edited details (and cover) to the cloud; runs in the app scope so leaving the screen doesn't cut it off. */
+    fun confirmEdit(edits: EpubMeta, cover: Uri?) {
+        val draft = editDraft.value ?: return
+        editDraft.value = null
+        container.appScope.launch {
+            val result = runCatching {
+                library.editDetails(draft.book.publicationId, edits, cover?.let { library.stageCover(it) })
+            }
+            _events.trySend(
+                LibraryEvent.Message(
+                    result.fold(
+                        { "Saved the details of “${edits.title}”" },
+                        { if (it is NeedsLoginException) "Could not save: not connected to the cloud" else "Could not save: ${it.message}" },
+                    ),
+                ),
+            )
+        }
     }
 
     private fun launchCatching(errorPrefix: String, block: suspend () -> Unit) {

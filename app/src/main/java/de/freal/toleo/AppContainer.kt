@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit
 /** Manual dependency graph; one instance per process, owned by [ToleoApp]. */
 class AppContainer(context: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val appContext: Context = context.applicationContext
 
     /** WebView's UA minus the "wv" marker, so API calls look like the browser that logged in. */
     val userAgent: String by lazy {
@@ -49,6 +50,8 @@ class AppContainer(context: Context) {
     val readium = ReadiumServices(context)
     val library = LibraryRepository(context, db, api)
     val reading = ReadingRepository(db)
+    val kindle = de.freal.toleo.kindle.KindleImporter(db, library, reading, readium)
+    val popular = de.freal.toleo.popular.PopularHighlights(context, http)
 
     /** The publication handed from the library to [de.freal.toleo.reader.ReaderActivity]. */
     @Volatile var readerSession: ReaderSession? = null

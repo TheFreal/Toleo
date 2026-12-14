@@ -34,6 +34,21 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Notes
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.automirrored.filled.Toc
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.BorderColor
+import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.withStyle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -85,7 +100,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.compose.AndroidFragment
 import de.freal.toleo.db.AnnotationEntity
-import de.freal.toleo.ui.UploadDialog
+import de.freal.toleo.popular.PopularBook
+import de.freal.toleo.popular.PopularHighlight
+import androidx.compose.material.icons.filled.Refresh
+import de.freal.toleo.ui.BookDetailsDialog
 import de.freal.toleo.ui.theme.ToleoTheme
 import kotlinx.coroutines.delay
 import org.readium.r2.navigator.epub.EpubNavigatorFragment
@@ -107,9 +125,11 @@ fun ReaderScreen(
     val panel by vm.panel.collectAsState()
     val settingsOpen by vm.settingsOpen.collectAsState()
     val editing by vm.editing.collectAsState()
+    val popularSelected by vm.popularSelected.collectAsState()
     val locator by vm.locator.collectAsState()
     val dogear by vm.currentDogear.collectAsState()
     val message by vm.message.collectAsState()
+    val returnPoint by vm.returnPoint.collectAsState()
     val readerBg = Color(prefs.theme.background)
     val flip = remember { PageFlipState() }
     var navSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
@@ -119,6 +139,7 @@ fun ReaderScreen(
     val context = LocalContext.current
     val window = (context as android.app.Activity).window
     val uploading by vm.uploading.collectAsState()
+    val uploadProgress by vm.uploadProgress.collectAsState()
     val uploadPrompt by vm.uploadPrompt.collectAsState()
     val uploaded by vm.uploaded.collectAsState()
 
@@ -206,11 +227,14 @@ fun ReaderScreen(
                         onClose = onClose,
                         showUpload = vm.isLocal,
                         uploading = uploading,
+                        uploadProgress = uploadProgress,
                         onUpload = vm::requestUpload,
                         onBookmark = vm::toggleBookmark,
                         onPanel = { vm.panel.value = if (panel == null) ReaderPanel.CONTENTS else null },
                         onSettings = { vm.settingsOpen.value = true },
                         onSeek = vm::seek,
+                        returnPoint = returnPoint,
+                        onReturn = vm::returnToPoint,
                     )
 
                     message?.let {
@@ -254,12 +278,18 @@ fun ReaderScreen(
         }
 
         uploadPrompt?.let { prompt ->
-            UploadDialog(
+            BookDetailsDialog(
+                heading = "Upload to your tolino cloud",
                 meta = prompt.meta,
                 note = "Your position, highlights and bookmarks move to the cloud copy, and the reader closes when the upload is done.",
+                confirmLabel = "Upload",
                 onConfirm = vm::upload,
                 onDismiss = vm::cancelUpload,
             )
+        }
+
+        if (editing == null) popularSelected?.let { p ->
+            PopularDialog(p, vm.popular.collectAsState().value.book, onHighlight = { vm.highlightPopular(p) }, onDismiss = { vm.popularSelected.value = null })
         }
 
         editing?.let { a ->
@@ -285,11 +315,14 @@ private fun ReaderChrome(
     onClose: () -> Unit,
     showUpload: Boolean,
     uploading: Boolean,
+    uploadProgress: Float?,
     onUpload: () -> Unit,
     onBookmark: () -> Unit,
     onPanel: () -> Unit,
     onSettings: () -> Unit,
     onSeek: (Double) -> Unit,
+    returnPoint: org.readium.r2.shared.publication.Locator?,
+    onReturn: () -> Unit,
 ) {
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
@@ -304,8 +337,12 @@ private fun ReaderChrome(
                 actions = {
                     if (showUpload) {
                         IconButton(onClick = onUpload, enabled = !uploading) {
-                            if (uploading) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                            else Icon(Icons.Filled.CloudUpload, "Upload to your tolino cloud")
+                            when {
+                                !uploading -> Icon(Icons.Filled.CloudUpload, "Upload to your tolino cloud")
+                                uploadProgress != null && uploadProgress > 0f ->
+                                    CircularProgressIndicator(progress = { uploadProgress }, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                                else -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                            }
                         }
                     }
                     IconButton(onClick = onBookmark) {
@@ -318,13 +355,19 @@ private fun ReaderChrome(
             )
         }
         AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomCenter)) {
-            ProgressBar(progression = progression, pageInfo = pageInfo, onSeek = onSeek)
+            ProgressBar(progression = progression, pageInfo = pageInfo, onSeek = onSeek, returnPoint = returnPoint, onReturn = onReturn)
         }
     }
 }
 
 @Composable
-private fun ProgressBar(progression: Double, pageInfo: PageInfo, onSeek: (Double) -> Unit) {
+private fun ProgressBar(
+    progression: Double,
+    pageInfo: PageInfo,
+    onSeek: (Double) -> Unit,
+    returnPoint: org.readium.r2.shared.publication.Locator?,
+    onReturn: () -> Unit,
+) {
     var dragging by remember { mutableStateOf(false) }
     var value by remember { mutableFloatStateOf(progression.toFloat()) }
     if (!dragging) value = progression.toFloat()
@@ -336,6 +379,16 @@ private fun ProgressBar(progression: Double, pageInfo: PageInfo, onSeek: (Double
         modifier = Modifier.fillMaxWidth(),
     ) {
       Column(Modifier.navigationBarsPadding().padding(bottom = 8.dp)) {
+        returnPoint?.let { r ->
+            val page = r.locations.position
+            val label = if (page != null) "Return to page $page"
+            else "Return to ${((r.locations.totalProgression ?: 0.0) * 100).roundToInt()} %"
+            TextButton(onClick = onReturn, modifier = Modifier.padding(start = 8.dp, top = 4.dp)) {
+                Icon(Icons.AutoMirrored.Filled.Undo, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(label)
+            }
+        }
         Row(
             Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -398,13 +451,17 @@ private fun formatDuration(seconds: Int): String {
 private fun PanelContent(vm: ReaderViewModel, panel: ReaderPanel) {
     val highlights by vm.highlights.collectAsState()
     val bookmarks by vm.bookmarks.collectAsState()
+    val popular by vm.popular.collectAsState()
     Column {
         PrimaryTabRow(selectedTabIndex = panel.ordinal) {
-            Tab(panel == ReaderPanel.CONTENTS, { vm.panel.value = ReaderPanel.CONTENTS }, text = { Text("Contents") })
-            Tab(panel == ReaderPanel.HIGHLIGHTS, { vm.panel.value = ReaderPanel.HIGHLIGHTS }, text = { Text("Highlights") })
-            Tab(panel == ReaderPanel.BOOKMARKS, { vm.panel.value = ReaderPanel.BOOKMARKS }, text = { Text("Bookmarks") })
+            // Icons only: four text labels don't fit the side panel or a phone's width.
+            Tab(panel == ReaderPanel.CONTENTS, { vm.panel.value = ReaderPanel.CONTENTS }, icon = { Icon(Icons.AutoMirrored.Filled.Toc, "Contents") })
+            Tab(panel == ReaderPanel.HIGHLIGHTS, { vm.panel.value = ReaderPanel.HIGHLIGHTS }, icon = { Icon(Icons.Filled.BorderColor, "Highlights") })
+            Tab(panel == ReaderPanel.BOOKMARKS, { vm.panel.value = ReaderPanel.BOOKMARKS }, icon = { Icon(Icons.Filled.Bookmarks, "Bookmarks") })
+            Tab(panel == ReaderPanel.SEARCH, { vm.panel.value = ReaderPanel.SEARCH }, icon = { Icon(Icons.Filled.Search, "Search") })
         }
         when (panel) {
+            ReaderPanel.SEARCH -> SearchTab(vm)
             ReaderPanel.CONTENTS -> LazyColumn {
                 items(vm.toc) { entry ->
                     ListItem(
@@ -413,10 +470,13 @@ private fun PanelContent(vm: ReaderViewModel, panel: ReaderPanel) {
                     )
                 }
             }
-            ReaderPanel.HIGHLIGHTS -> if (highlights.isEmpty()) {
-                EmptyHint("Select text and choose Highlight or Note.")
-            } else LazyColumn {
+            ReaderPanel.HIGHLIGHTS -> LazyColumn {
+                if (highlights.isEmpty()) item { EmptyHint("Select text and choose Highlight or Note.") }
                 items(highlights, key = { it.id }) { a -> AnnotationRow(a, onClick = { vm.goTo(a) }, onEdit = { vm.editing.value = a }) }
+                if (popular.enabled) {
+                    item(key = "popular-header") { PopularHeader(popular, onRefresh = { vm.loadPopular(force = true) }) }
+                    items(popular.book?.items.orEmpty(), key = { it.id }) { p -> PopularRow(p, onClick = { vm.goTo(p) }) }
+                }
             }
             ReaderPanel.BOOKMARKS -> if (bookmarks.isEmpty()) {
                 EmptyHint("Use the bookmark button in the top bar to mark a page.")
@@ -430,6 +490,61 @@ private fun PanelContent(vm: ReaderViewModel, panel: ReaderPanel) {
                     )
                     HorizontalDivider()
                 }
+            }
+        }
+    }
+}
+
+/** Full-text search: a field, a status line, and the hits with their context and chapter. */
+@Composable
+private fun SearchTab(vm: ReaderViewModel) {
+    val ui by vm.search.collectAsState()
+    var text by remember { mutableStateOf(ui.query) }
+    val focus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(Unit) { if (ui.query.isEmpty()) focus.requestFocus() }
+    Column {
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            placeholder = { Text("Search in this book") },
+            leadingIcon = { Icon(Icons.Filled.Search, null) },
+            trailingIcon = {
+                if (text.isNotEmpty()) IconButton(onClick = { text = ""; vm.search("") }) { Icon(Icons.Filled.Close, "Clear search") }
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { vm.search(text); focusManager.clearFocus() }),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).focusRequester(focus),
+        )
+        val status = when {
+            ui.query.isEmpty() -> null
+            ui.running -> if (ui.hits.isEmpty()) "Searching…" else "Searching… ${ui.hits.size} so far"
+            ui.hits.isEmpty() -> ui.error ?: "No results for “${ui.query}”"
+            ui.truncated -> "First ${ui.hits.size} results"
+            else -> if (ui.hits.size == 1) "1 result" else "${ui.hits.size} results"
+        }
+        status?.let {
+            Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        }
+        val highlight = SpanStyle(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+        LazyColumn {
+            items(ui.hits, key = { it.id }) { h ->
+                ListItem(
+                    headlineContent = {
+                        Text(
+                            buildAnnotatedString {
+                                append(h.before)
+                                withStyle(highlight) { append(h.match) }
+                                append(h.after)
+                            },
+                            maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+                        )
+                    },
+                    supportingContent = h.chapter?.let { c -> { Text(c, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
+                    modifier = Modifier.clickable { vm.goTo(h) },
+                )
+                HorizontalDivider()
             }
         }
     }
@@ -453,6 +568,81 @@ private fun AnnotationRow(a: AnnotationEntity, onClick: () -> Unit, onEdit: () -
         IconButton(onClick = onEdit) { Icon(Icons.Filled.Notes, "Edit note") }
     }
     HorizontalDivider()
+}
+
+/** Section header for popular highlights: what was found and where, with a refresh button. */
+@Composable
+private fun PopularHeader(ui: PopularUi, onRefresh: () -> Unit) {
+    val book = ui.book
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(start = 16.dp, top = 8.dp, bottom = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Popular highlights", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            if (ui.loading) {
+                CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
+            } else {
+                IconButton(onClick = onRefresh) { Icon(Icons.Filled.Refresh, "Ask Wikiquote again") }
+            }
+        }
+        val status = when {
+            ui.loading && book == null -> "Looking on Wikiquote…"
+            ui.error != null && book == null -> ui.error
+            book == null -> null
+            book.sources.isEmpty() -> "Wikiquote has no quotes for this book."
+            book.items.isEmpty() -> "Wikiquote has ${book.quoteCount} quotes for this book, but none were found in this edition."
+            else -> "${book.items.size} of ${book.quoteCount} Wikiquote quotes found in this book."
+        }
+        val small = MaterialTheme.typography.bodySmall
+        status?.let { Text(it, style = small, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(end = 16.dp)) }
+        if (ui.error != null && book != null) Text(ui.error, style = small, color = MaterialTheme.colorScheme.error)
+        book?.sources?.forEach { s ->
+            Text(
+                "From ${s.label}",
+                style = small,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(top = 2.dp, end = 16.dp).clickable { runCatching { uri.openUri(s.url(book.lang)) } },
+            )
+        }
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun PopularRow(p: PopularHighlight, onClick: () -> Unit) {
+    val tint = Color(PopularHighlightStyle.forTheme(androidx.compose.foundation.isSystemInDarkTheme()).tint)
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(16.dp)) {
+        // Dotted, like the underline in the text.
+        Column(Modifier.width(4.dp).height(48.dp), verticalArrangement = Arrangement.SpaceBetween) {
+            repeat(8) { Box(Modifier.size(4.dp).background(tint, CircleShape)) }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(p.text, maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            Text("${(p.progression * 100).roundToInt()} %", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun PopularDialog(p: PopularHighlight, book: PopularBook?, onHighlight: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Popular highlight") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("“${p.text}”", maxLines = 10, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                val from = book?.sources?.joinToString(", ") { it.label }
+                Text(
+                    listOfNotNull("Quoted on Wikiquote" + (from?.let { ": $it" } ?: ""), p.citation).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onHighlight) { Text("Highlight") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
 }
 
 @Composable
@@ -567,6 +757,7 @@ private fun SettingsSheet(prefs: ReaderPrefs, update: ((ReaderPrefs) -> ReaderPr
         SwitchRow("Scroll instead of pages", prefs.scroll) { v -> update { it.copy(scroll = v) } }
         SwitchRow("Publisher styles (disables justify and colours)", prefs.publisherStyles) { v -> update { it.copy(publisherStyles = v) } }
         SwitchRow("Turn pages with volume keys", prefs.volumeKeys) { v -> update { it.copy(volumeKeys = v) } }
+        SwitchRow("Popular highlights (quotes from Wikiquote)", prefs.popularHighlights) { v -> update { it.copy(popularHighlights = v) } }
     }
 }
 

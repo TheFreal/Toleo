@@ -78,6 +78,9 @@ class TextIndex(xhtml: String) {
 
     val length: Int get() = text.length
 
+    /** Flat offset where each body text node starts; words never run across these boundaries. */
+    val nodeStarts: IntArray get() = starts
+
     fun progressionOf(flat: Int): Double = if (length == 0) 0.0 else flat.coerceIn(0, length).toDouble() / length
 
     fun flatOf(progression: Double): Int = (progression.coerceIn(0.0, 1.0) * length).toInt()

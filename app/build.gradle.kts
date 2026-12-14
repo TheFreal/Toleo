@@ -14,7 +14,10 @@ android {
     defaultConfig {
         applicationId = "de.freal.toleo"
         minSdk = 28
-        targetSdk = 37
+        // 36, not 37: Android 17 ignores screenOrientation on large screens (the Fold's inner display)
+        // for apps targeting 37, with no opt-out. At 36 the manifest opt-out below still works, so the
+        // book can be read upside down when unfolded too.
+        targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
     }
@@ -41,6 +44,9 @@ android {
         buildConfig = true
     }
 
+    // OkHttp probes android.util.Log when it sees the Android stubs; let those return defaults in JVM tests.
+    testOptions.unitTests.isReturnDefaultValues = true
+
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "META-INF/DEPENDENCIES")
     }
@@ -54,6 +60,12 @@ kotlin {
             "androidx.compose.material3.ExperimentalMaterial3Api",
         )
     }
+}
+
+// `./gradlew testDebugUnitTest -Pwikiquote.live` also runs the tests that call the real Wikiquote API.
+tasks.withType<Test>().configureEach {
+    systemProperty("wikiquote.live", providers.gradleProperty("wikiquote.live").isPresent.toString())
+    providers.gradleProperty("popular.epubs").orNull?.let { systemProperty("popular.epubs", it) }
 }
 
 ksp {

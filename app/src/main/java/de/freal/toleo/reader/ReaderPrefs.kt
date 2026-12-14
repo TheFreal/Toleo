@@ -53,6 +53,8 @@ data class ReaderPrefs(
     /** Readium ignores text alignment and colours while publisher styles are on. */
     val publisherStyles: Boolean = false,
     val volumeKeys: Boolean = true,
+    /** Wikiquote quotes found in the book, shown as dotted underlines (see [de.freal.toleo.popular.PopularHighlights]). */
+    val popularHighlights: Boolean = true,
     /** Shaded spine down the middle in open-book mode. */
     val crease: Boolean = true,
     /** Strength of the crease shading, 0–1. */

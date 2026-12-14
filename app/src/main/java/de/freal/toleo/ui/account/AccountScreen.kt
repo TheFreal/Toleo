@@ -102,6 +102,7 @@ fun AccountScreen(
     deviceProblem: String?,
     onBack: () -> Unit,
     onRegistered: () -> Unit,
+    onKindleImport: () -> Unit,
     onLoggedOut: () -> Unit,
 ) {
     val devices by vm.devices.collectAsState()
@@ -156,6 +157,7 @@ fun AccountScreen(
                         OutlinedButton(onClick = vm::syncNow, enabled = !loading) { Text("Sync now") }
                         OutlinedButton(onClick = { confirmLogout = true }) { Text("Sign out") }
                     }
+                    OutlinedButton(onClick = onKindleImport, enabled = session?.deviceRegistered == true) { Text("Import Kindle highlights") }
                     message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Devices on this account", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))

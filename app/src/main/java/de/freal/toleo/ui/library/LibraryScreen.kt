@@ -158,7 +158,7 @@ import de.freal.toleo.db.BookWithState
 import de.freal.toleo.db.DrmStatus
 import de.freal.toleo.reader.ReaderActivity
 import de.freal.toleo.sync.SyncStatus
-import de.freal.toleo.ui.UploadDialog
+import de.freal.toleo.ui.BookDetailsDialog
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.absoluteValue
@@ -195,12 +195,17 @@ fun LibraryScreen(vm: LibraryViewModel, onAccount: () -> Unit, onNeedsLogin: () 
     var confirmBatchDelete by remember { mutableStateOf(false) }
 
     val uploadDraft by vm.uploadDraft.collectAsState()
+    val editDraft by vm.editDraft.collectAsState()
+    val uploads by vm.uploads.collectAsState()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::startUpload) }
+    // Uploads report progress in a notification; the upload runs whatever the answer is.
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     LaunchedEffect(Unit) {
         vm.events.collect { e ->
             when (e) {
                 LibraryEvent.OpenReader -> context.startActivity(ReaderActivity.intent(context))
+                is LibraryEvent.OpenPdf -> context.startActivity(de.freal.toleo.pdf.PdfReaderActivity.intent(context, e.publicationId))
                 is LibraryEvent.OpenExternal -> openExternal(context, e)
                 is LibraryEvent.Protected -> protected = e.book
                 is LibraryEvent.Message -> snackbar.showSnackbar(e.text)
@@ -223,6 +228,7 @@ fun LibraryScreen(vm: LibraryViewModel, onAccount: () -> Unit, onNeedsLogin: () 
     // Grid index of the search field, so focusing it can scroll it to the top instead of hiding the hero.
     val searchIndex = 1 +
         (if (authProblem != null) 1 else 0) +
+        (if (uploads.isNotEmpty()) 1 else 0) +
         (if (state.recent.isEmpty()) 0 else if (recentExpanded) 1 + state.recent.size else 1) +
         1
     val imeVisible = WindowInsets.isImeVisible
@@ -279,6 +285,9 @@ fun LibraryScreen(vm: LibraryViewModel, onAccount: () -> Unit, onNeedsLogin: () 
                     }
                     authProblem?.let { problem ->
                         fullWidth("banner") { CloudBanner(problem, retrying = refreshing, onRetry = vm::refresh, onSignIn = onNeedsLogin) }
+                    }
+                    if (uploads.isNotEmpty()) {
+                        fullWidth("uploads") { UploadProgress(uploads) }
                     }
                     if (state.recent.isNotEmpty()) {
                         fullWidth("recent-heading") {
@@ -391,11 +400,33 @@ fun LibraryScreen(vm: LibraryViewModel, onAccount: () -> Unit, onNeedsLogin: () 
     }
 
     uploadDraft?.let { draft ->
-        UploadDialog(
+        BookDetailsDialog(
+            heading = "Upload to your tolino cloud",
+            meta = draft.meta,
+            note = if (draft.meta == null) "This book is copy-protected, so its details can't be changed." else null,
+            confirmLabel = "Upload",
+            onConfirm = { edits, cover ->
+                if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                    androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                }
+                vm.confirmUpload(edits, cover)
+            },
+            onDismiss = vm::cancelUpload,
+        )
+    }
+
+    editDraft?.let { draft ->
+        BookDetailsDialog(
+            heading = "Edit details",
             meta = draft.meta,
             note = null,
-            onConfirm = { edits -> edits?.let(vm::confirmUpload) },
-            onDismiss = vm::cancelUpload,
+            confirmLabel = "Save",
+            cover = draft.book.coverUrl,
+            onConfirm = { edits, cover -> edits?.let { vm.confirmEdit(it, cover) } },
+            onDismiss = vm::cancelEdit,
         )
     }
 
@@ -688,6 +719,47 @@ private fun ChipRow(state: LibraryState, onCollection: (String) -> Unit, onClear
     }
 }
 
+/** Uploads running in the background, each with its progress; the notification shows the same. */
+@Composable
+private fun UploadProgress(uploads: List<UploadUi>) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            for (upload in uploads) {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Uploading “${upload.title}”",
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            when {
+                                upload.waiting -> "Waiting for network"
+                                upload.processing -> "Adding to library…"
+                                else -> "${(upload.progress * 100).toInt()} %"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    if (upload.waiting || upload.processing) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(progress = { upload.progress }, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** Shown instead of kicking the user to the login screen when the cloud can't be reached. */
 @Composable
 private fun CloudBanner(problem: de.freal.toleo.tolino.AuthProblem, retrying: Boolean, onRetry: () -> Unit, onSignIn: () -> Unit) {
@@ -770,6 +842,8 @@ private fun LazyGridItemScope.LibraryTile(
         onAddToShelf = if (section == TileSection.LIBRARY && book.publicationId !in state.shelfIds) ({ vm.addToRecent(book) }) else null,
         onHide = if (section != TileSection.HIDDEN) ({ vm.hide(book) }) else null,
         onUnhide = if (section == TileSection.HIDDEN) ({ vm.unhide(book) }) else null,
+        onEditDetails = if (book.isUpload && book.inCloud) ({ vm.startEdit(book) }) else null,
+        onOpenElsewhere = if (book.format == "PDF") ({ vm.openPdfElsewhere(book) }) else null,
     )
 }
 
@@ -797,6 +871,10 @@ private fun BookTile(
     onHide: (() -> Unit)? = null,
     /** Set on tiles in the "Hidden" list. */
     onUnhide: (() -> Unit)? = null,
+    /** Set on the user's own uploads in the cloud. */
+    onEditDetails: (() -> Unit)? = null,
+    /** Set on PDFs. */
+    onOpenElsewhere: (() -> Unit)? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -876,6 +954,8 @@ private fun BookTile(
                     DropdownMenuItem(text = { Text("Show in library") }, onClick = { menu = false; onUnhide() })
                     HorizontalDivider()
                 }
+                if (onEditDetails != null) DropdownMenuItem(text = { Text("Edit details") }, onClick = { menu = false; onEditDetails() })
+                if (onOpenElsewhere != null) DropdownMenuItem(text = { Text("Open with another app") }, onClick = { menu = false; onOpenElsewhere() })
                 if (book.localPath == null) DropdownMenuItem(text = { Text("Download") }, onClick = { menu = false; onDownload() })
                 else DropdownMenuItem(text = { Text("Remove from device") }, onClick = { menu = false; onRemoveDownload() })
                 DropdownMenuItem(

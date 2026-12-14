@@ -12,6 +12,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import de.freal.toleo.library.IncomingFile
 import de.freal.toleo.sync.SyncWorker
 import de.freal.toleo.ui.account.AccountScreen
 import de.freal.toleo.ui.account.AccountViewModel
@@ -47,17 +48,42 @@ class MainActivity : ComponentActivity() {
         (application as ToleoApp).container.openRequest.value = id
     }
 
-    /** "Open with Toleo" for local EPUB files: read locally, never synced. */
+    /**
+     * "Open with" or "Share" to Toleo for local EPUB files, such as a DRM-free library loan
+     * downloaded from Libby: read locally, never synced. Adobe-protected loans are explained
+     * rather than failing with a reader error.
+     */
     private fun handleViewIntent(intent: android.content.Intent?) {
-        val uri = intent?.takeIf { it.action == android.content.Intent.ACTION_VIEW }?.data ?: return
+        intent ?: return
+        val uri = when (intent.action) {
+            android.content.Intent.ACTION_VIEW -> intent.data
+            android.content.Intent.ACTION_SEND -> androidx.core.content.IntentCompat.getParcelableExtra(
+                intent, android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java,
+            )
+            else -> null
+        } ?: return
         val container = (application as ToleoApp).container
+        fun toast(text: String) = android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
+        val name = runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull() ?: uri.lastPathSegment
+        if (IncomingFile.kind(name, intent.type ?: contentResolver.getType(uri)) == IncomingFile.Kind.AdobeToken) {
+            toast(IncomingFile.ADOBE_TOKEN_MESSAGE)
+            return
+        }
         lifecycleScope.launch {
             val result = runCatching {
                 val book = container.library.importLocal(uri)
+                IncomingFile.protectedMessage(book.drm)?.let {
+                    // Unreadable here, so it shouldn't sit in the library either.
+                    container.library.forgetLocal(book.publicationId)
+                    return@launch toast(it)
+                }
                 container.readerSession = de.freal.toleo.reader.ReaderSession.open(container, book).getOrThrow()
             }
             result.onSuccess { startActivity(de.freal.toleo.reader.ReaderActivity.intent(this@MainActivity)) }
-                .onFailure { android.widget.Toast.makeText(this@MainActivity, "Cannot open file: ${it.message}", android.widget.Toast.LENGTH_LONG).show() }
+                .onFailure { toast("Cannot open file: ${it.message}") }
         }
     }
 }
@@ -66,6 +92,7 @@ private object Routes {
     const val LOGIN = "login"
     const val LIBRARY = "library"
     const val ACCOUNT = "account?problem={problem}"
+    const val KINDLE_IMPORT = "kindle-import"
     fun account(problem: String? = null) = "account?problem=" + android.net.Uri.encode(problem.orEmpty())
 }
 
@@ -109,11 +136,16 @@ private fun ToleoNav(container: AppContainer) {
                 deviceProblem = problem,
                 onBack = { if (!nav.popBackStack()) nav.navigateClearing(Routes.LIBRARY) },
                 onRegistered = { nav.navigateClearing(Routes.LIBRARY) },
+                onKindleImport = { nav.navigate(Routes.KINDLE_IMPORT) },
                 onLoggedOut = {
                     SyncWorker.cancelAll(context.applicationContext)
                     nav.navigateClearing(Routes.LOGIN)
                 },
             )
+        }
+        composable(Routes.KINDLE_IMPORT) {
+            val vm = viewModel { de.freal.toleo.ui.kindle.KindleImportViewModel(container) }
+            de.freal.toleo.ui.kindle.KindleImportScreen(vm = vm, onBack = { nav.popBackStack() })
         }
     }
 }

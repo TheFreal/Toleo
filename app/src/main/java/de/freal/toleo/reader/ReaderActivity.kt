@@ -96,6 +96,7 @@ class ReaderActivity : AppCompatActivity() {
             configuration = EpubNavigatorFragment.Configuration(
                 readiumCssRsProperties = ReaderPrefs.rsProperties(twoPages, spineGutterDp),
                 selectionActionModeCallback = selectionCallback,
+                decorationTemplates = PopularHighlightStyle.templates(),
                 // Readium would pad the full cutout safe area on top of its own margin; the margin
                 // alone (res/values/dimens.xml) is enough while the system bars are hidden.
                 shouldApplyInsetsPadding = false,

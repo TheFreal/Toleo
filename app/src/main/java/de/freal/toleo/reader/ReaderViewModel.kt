@@ -7,6 +7,15 @@ import de.freal.toleo.db.AnnotationEntity
 import de.freal.toleo.db.AnnotationType
 import de.freal.toleo.library.EpubMeta
 import de.freal.toleo.library.LibraryRepository
+import de.freal.toleo.library.UploadWorker
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import kotlinx.coroutines.CancellationException
+import de.freal.toleo.popular.PopularHighlight
+import de.freal.toleo.popular.PopularHighlights
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import de.freal.toleo.tolino.NeedsLoginException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -30,9 +39,11 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import org.readium.r2.shared.publication.Link
 import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.publication.services.locateProgression
+import org.readium.r2.shared.publication.services.search.search
+import org.readium.r2.shared.util.getOrElse
 import kotlin.math.abs
 
-enum class ReaderPanel { CONTENTS, HIGHLIGHTS, BOOKMARKS }
+enum class ReaderPanel { CONTENTS, HIGHLIGHTS, BOOKMARKS, SEARCH }
 
 /** Shown in the bottom bar while the chrome is visible. Nulls are not known yet. */
 data class PageInfo(
@@ -45,6 +56,14 @@ data class PageInfo(
 )
 
 data class TocEntry(val link: Link, val title: String, val depth: Int)
+
+/** Popular highlights as the reader shows them; [book] is the last result, kept while a refresh runs. */
+data class PopularUi(
+    val enabled: Boolean = false,
+    val loading: Boolean = false,
+    val book: de.freal.toleo.popular.PopularBook? = null,
+    val error: String? = null,
+)
 
 /** The upload confirmation; [meta] is null when the book's metadata can't be edited (it is then only confirmed). */
 data class UploadPrompt(val meta: EpubMeta?)
@@ -59,7 +78,11 @@ class ReaderViewModel(
     private var navigator: EpubNavigatorFragment? = null
     private var navigatorJobs: List<Job> = emptyList()
 
-    val title: String = session.publication.metadata.title ?: session.book.title
+    // Cloud books show the library's title, which follows "Edit details" (that doesn't rewrite the downloaded
+    // file). Local-only books are named after their file there, so the book's own title reads better.
+    val title: String =
+        if (session.book.publicationId.startsWith(LibraryRepository.LOCAL_PREFIX)) session.publication.metadata.title ?: session.book.title
+        else session.book.title.ifBlank { null } ?: session.publication.metadata.title ?: "Book"
     val toc: List<TocEntry> = flattenToc(session.publication.tableOfContents.ifEmpty { session.publication.readingOrder })
 
     val locator = MutableStateFlow(session.initialLocator)
@@ -126,6 +149,12 @@ class ReaderViewModel(
     val highlights = MutableStateFlow<List<AnnotationEntity>>(emptyList())
     val bookmarks = MutableStateFlow<List<AnnotationEntity>>(emptyList())
 
+    val popular = MutableStateFlow(PopularUi())
+
+    /** The popular highlight the reader tapped, shown in a dialog. */
+    val popularSelected = MutableStateFlow<PopularHighlight?>(null)
+    private var popularJob: Job? = null
+
     /** Page bookmark at the current page, if any. */
     val currentDogear: StateFlow<AnnotationEntity?> = combine(annotations, locator) { list, loc ->
         loc ?: return@combine null
@@ -148,6 +177,111 @@ class ReaderViewModel(
             }
         }
         viewModelScope.launch { container.library.markOpened(pubId) }
+        viewModelScope.launch {
+            prefsStore.current.map { it.popularHighlights }.distinctUntilChanged().collect { on ->
+                popular.update { it.copy(enabled = on) }
+                if (on) loadPopular(force = false) else popularJob?.cancel()
+            }
+        }
+    }
+
+    /**
+     * Shows the cached popular highlights, and asks Wikiquote when there are none yet, they are
+     * stale, or [force] is set (the refresh button).
+     */
+    fun loadPopular(force: Boolean) {
+        if (popularJob?.isActive == true) return
+        popularJob = viewModelScope.launch {
+            val cached = container.popular.cached(pubId)
+            if (cached != null) popular.update { it.copy(book = cached) }
+            if (!force && cached != null && !cached.isStale()) return@launch
+            popular.update { it.copy(loading = true, error = null) }
+            try {
+                val meta = session.publication.metadata
+                val authors = meta.authors.map { it.name }.ifEmpty { session.book.authors.split(", ") }
+                val lang = PopularHighlights.languageOf(meta.languages + session.book.language)
+                val book = container.popular.refresh(pubId, title, authors, lang, session.mapper)
+                popular.update { it.copy(loading = false, book = book) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                popular.update { it.copy(loading = false) }
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "popular highlights", e)
+                popular.update { it.copy(loading = false, error = "Couldn't reach Wikiquote") }
+            }
+        }
+    }
+
+    /** Makes a popular highlight one of the reader's own (synced like any other). */
+    fun highlightPopular(p: PopularHighlight) {
+        popularSelected.value = null
+        val loc = runCatching { Locator.fromJSON(JSONObject(p.locatorJson)) }.getOrNull() ?: return
+        viewModelScope.launch { reading.addHighlight(pubId, loc, p.start, p.end, p.progression, HighlightColors.first(), null) }
+    }
+
+    val search = MutableStateFlow(SearchUi())
+    private var searchJob: Job? = null
+
+    /** The search hit last jumped to, marked in the text until the search is cleared. */
+    private val searchMark = MutableStateFlow<SearchHit?>(null)
+
+    /** Searches the whole book for [query] (case and accents ignored); hits appear as they are found. */
+    fun search(query: String) {
+        val q = query.trim()
+        searchJob?.cancel()
+        searchMark.value = null
+        if (q.isEmpty()) { search.value = SearchUi(); return }
+        search.value = SearchUi(query = q, running = true)
+        val tocHrefs = toc.map { it.link.url().toString() to it.title }
+        searchJob = viewModelScope.launch {
+            val pub = session.publication
+            val iterator = pub.search(q) ?: run {
+                search.update { it.copy(running = false, error = "This book can't be searched") }
+                return@launch
+            }
+            try {
+                var id = 0
+                while (true) {
+                    val page = iterator.next().getOrElse { e ->
+                        android.util.Log.w(TAG, "search: ${e.message}")
+                        search.update { it.copy(error = "Search stopped early") }
+                        null
+                    } ?: break
+                    val hits = page.locators.map { loc ->
+                        SearchHit(
+                            id = id++,
+                            before = BookSearch.trimBefore(loc.text.before),
+                            match = loc.text.highlight.orEmpty(),
+                            after = BookSearch.trimAfter(loc.text.after),
+                            chapter = loc.title ?: BookSearch.chapterFor(loc.href.toString(), tocHrefs),
+                            locatorJson = loc.toJSON().toString(),
+                        )
+                    }
+                    val all = search.value.hits + hits
+                    if (all.size >= BookSearch.MAX_HITS) {
+                        search.update { it.copy(hits = all.take(BookSearch.MAX_HITS), truncated = true) }
+                        break
+                    }
+                    search.update { it.copy(hits = all) }
+                }
+            } finally {
+                iterator.close()
+                search.update { it.copy(running = false) }
+            }
+        }
+    }
+
+    fun goTo(hit: SearchHit) {
+        val loc = runCatching { Locator.fromJSON(JSONObject(hit.locatorJson)) }.getOrNull() ?: return
+        searchMark.value = hit
+        markJump(); navigator?.go(loc, animated = false)
+        closePanelOnCompact()
+    }
+
+    fun goTo(p: PopularHighlight) {
+        val loc = runCatching { Locator.fromJSON(JSONObject(p.locatorJson)) }.getOrNull() ?: return
+        markJump(); navigator?.go(loc, animated = false)
+        closePanelOnCompact()
     }
 
     @OptIn(FlowPreview::class)
@@ -173,7 +307,23 @@ class ReaderViewModel(
         nav.addDecorationListener(GROUP, object : DecorableNavigator.Listener {
             override fun onDecorationActivated(event: DecorableNavigator.OnActivatedEvent): Boolean {
                 editing.value = annotations.value.firstOrNull { it.id == event.decoration.id }
+                if (editing.value != null) popularSelected.value = null
                 return editing.value != null
+            }
+        })
+        nav.addDecorationListener(POPULAR_GROUP, object : DecorableNavigator.Listener {
+            override fun onDecorationActivated(event: DecorableNavigator.OnActivatedEvent): Boolean {
+                // Readium activates only the first group hit, and that can be this one. An own highlight on
+                // the same text wins: it has the note, colour and delete. The quote stays in the panel.
+                val p = popular.value.book?.items?.firstOrNull { it.id == event.decoration.id } ?: return false
+                val own = annotations.value.firstOrNull { it.type == AnnotationType.HIGHLIGHT && overlaps(it, p) }
+                if (own != null) {
+                    popularSelected.value = null
+                    editing.value = own
+                } else if (editing.value == null) {
+                    popularSelected.value = p
+                }
+                return true
             }
         })
 
@@ -189,6 +339,29 @@ class ReaderViewModel(
                             Decoration(id = a.id, locator = loc, style = Decoration.Style.Highlight(tint = a.color, isActive = !a.note.isNullOrBlank()))
                         },
                         GROUP,
+                    )
+                }
+            },
+            viewModelScope.launch {
+                combine(popular, prefsStore.current.map { it.theme.isDark }.distinctUntilChanged()) { p, dark -> p to dark }
+                    .collect { (p, dark) ->
+                        val style = PopularHighlightStyle.forTheme(dark)
+                        val items = if (p.enabled) p.book?.items.orEmpty() else emptyList()
+                        nav.applyDecorations(
+                            items.mapNotNull { h ->
+                                val loc = runCatching { Locator.fromJSON(JSONObject(h.locatorJson)) }.getOrNull() ?: return@mapNotNull null
+                                Decoration(id = h.id, locator = loc, style = style)
+                            },
+                            POPULAR_GROUP,
+                        )
+                    }
+            },
+            viewModelScope.launch {
+                searchMark.collect { hit ->
+                    val loc = hit?.let { runCatching { Locator.fromJSON(JSONObject(it.locatorJson)) }.getOrNull() }
+                    nav.applyDecorations(
+                        listOfNotNull(loc?.let { Decoration(id = "search", locator = it, style = Decoration.Style.Underline(tint = SEARCH_TINT)) }),
+                        SEARCH_GROUP,
                     )
                 }
             },
@@ -219,24 +392,48 @@ class ReaderViewModel(
 
     fun cancelUpload() { uploadPrompt.value = null }
 
-    /** Uploads this local book (with [edits] to its metadata, if any) and moves its reading state to the cloud copy. */
-    fun upload(edits: EpubMeta?) {
+    /** Share of the upload sent so far, shown on the upload button while [uploading]; null when it can't be told. */
+    val uploadProgress = MutableStateFlow<Float?>(null)
+
+    /**
+     * Uploads this local book (with [edits] to its metadata and [cover] as its cover, if any) in the
+     * background and moves its reading state to the cloud copy. The position is saved first; from then on
+     * nothing more is saved under [pubId], as the state is about to move.
+     */
+    fun upload(edits: EpubMeta?, cover: android.net.Uri?) {
         if (!isLocal || uploading.value) return
         uploadPrompt.value = null
         uploading.value = true
-        message.value = "Uploading…"
-        // The app scope, so leaving the reader mid-upload doesn't cancel it half way.
+        uploadProgress.value = 0f
         container.appScope.launch {
             try {
-                container.library.uploadLocal(pubId, edits)
+                navigator?.currentLocator?.value?.let { persistPosition(it) }
                 movedToCloud = true
-                uploaded.value = true
-            } catch (e: NeedsLoginException) {
-                message.value = "Not connected to the cloud"
+                val coverFile = cover?.let { container.library.stageCover(it) }
+                val appContext = container.appContext
+                val id = UploadWorker.enqueueLocal(appContext, pubId, session.book.title, edits, coverFile)
+                message.value = "Uploading in the background. You can leave the book; the notification shows the progress."
+                WorkManager.getInstance(appContext).getWorkInfoByIdFlow(id).collect { info ->
+                    when (info?.state) {
+                        WorkInfo.State.RUNNING -> uploadProgress.value =
+                            info.progress.getFloat(UploadWorker.KEY_PROGRESS, 0f).takeIf { it >= 0f }
+                        WorkInfo.State.SUCCEEDED -> { uploaded.value = true; throw CancellationException() }
+                        WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> {
+                            movedToCloud = false
+                            message.value = "Upload failed: " + (info.outputData.getString(UploadWorker.KEY_ERROR) ?: "cancelled")
+                            throw CancellationException()
+                        }
+                        else -> Unit
+                    }
+                }
+            } catch (e: CancellationException) {
+                // The upload ended; stop following it.
             } catch (e: Exception) {
+                movedToCloud = false
                 message.value = "Upload failed: ${e.message}"
             } finally {
                 uploading.value = false
+                uploadProgress.value = null
             }
         }
     }
@@ -306,19 +503,36 @@ class ReaderViewModel(
 
     fun goTo(annotation: AnnotationEntity) {
         val loc = annotation.locator() ?: run { message.value = "Position not available in this edition"; return }
-        navigator?.go(loc, animated = false)
+        markJump(); navigator?.go(loc, animated = false)
         closePanelOnCompact()
     }
 
     fun goTo(link: Link) {
-        navigator?.go(link, animated = false)
+        markJump(); navigator?.go(link, animated = false)
         closePanelOnCompact()
     }
 
     fun seek(totalProgression: Double) {
         viewModelScope.launch {
-            session.publication.locateProgression(totalProgression)?.let { navigator?.go(it, animated = false) }
+            session.publication.locateProgression(totalProgression)?.let { markJump(); navigator?.go(it, animated = false) }
         }
+    }
+
+    /**
+     * Where the reader was before jumping away (slider, search, contents, highlights, bookmarks).
+     * Set by the first jump only, so a chain of jumps still leads back to the original page; page
+     * turns keep it. Cleared once used; it lives as long as this reader.
+     */
+    val returnPoint = MutableStateFlow<Locator?>(null)
+
+    private fun markJump() {
+        if (returnPoint.value == null) returnPoint.value = locator.value
+    }
+
+    fun returnToPoint() {
+        val loc = returnPoint.value ?: return
+        returnPoint.value = null
+        navigator?.go(loc, animated = false)
     }
 
     /** Requests for the UI to run the flip animation; true = forward. */
@@ -417,6 +631,14 @@ class ReaderViewModel(
         }
     }
 
+    /** Whether own highlight [a] covers some of the text of popular highlight [p], in the same resource. */
+    private fun overlaps(a: AnnotationEntity, p: PopularHighlight): Boolean {
+        val own = a.locator() ?: return false
+        val pop = runCatching { Locator.fromJSON(JSONObject(p.locatorJson)) }.getOrNull() ?: return false
+        if (own.href.toString() != pop.href.toString()) return false
+        return textsOverlap(own.text.highlight ?: a.text, p.text)
+    }
+
     private fun samePage(a: Locator, b: Locator): Boolean {
         val pa = a.locations.position
         val pb = b.locations.position
@@ -440,6 +662,9 @@ class ReaderViewModel(
          */
         private const val MEASURE_JS = """(function(){var ps=document.querySelectorAll('p');var el=null;for(var i=0;i<ps.length&&i<300;i++){if(ps[i].textContent.length>120){el=ps[i];break;}}el=el||document.body;var lh=parseFloat(getComputedStyle(el).lineHeight);var se=document.scrollingElement||document.documentElement;var w=window.innerWidth||1;var total=Math.max(1,Math.round(se.scrollWidth/w));var cur=Math.round(se.scrollLeft/w);var cols=parseInt(getComputedStyle(document.documentElement).columnCount)||1;var chars=(document.body&&document.body.innerText||'').length;return JSON.stringify({lh:isFinite(lh)?lh:0,total:total,cur:cur,cols:cols,chars:chars});})()"""
         const val GROUP = "highlights"
+        const val POPULAR_GROUP = "popular"
+        const val SEARCH_GROUP = "search"
+        private const val SEARCH_TINT = 0xFFE53935.toInt()
         private const val TAG = "ToleoReader"
     }
 }
@@ -459,4 +684,22 @@ internal fun weightedProgression(positionsPerResource: List<Int>, index: Int, pr
     if (total <= 0) return null
     val before = positionsPerResource.subList(0, index).sum()
     return ((before + progression.coerceIn(0.0, 1.0) * positionsPerResource[index]) / total).coerceIn(0.0, 1.0)
+}
+
+/**
+ * Whether two highlighted passages from the same resource share text: one contains the other, or
+ * the end of one runs into the start of the other by at least [minOverlap] characters. Whitespace
+ * is collapsed first, since a selection and the matcher may differ there.
+ */
+internal fun textsOverlap(a: String?, b: String?, minOverlap: Int = 12): Boolean {
+    fun norm(s: String) = s.replace(Regex("\\s+"), " ").trim()
+    val x = norm(a ?: return false)
+    val y = norm(b ?: return false)
+    if (x.isEmpty() || y.isEmpty()) return false
+    if (x in y || y in x) return true
+    val max = minOf(x.length, y.length)
+    for (n in max downTo minOverlap) {
+        if (x.endsWith(y.substring(0, n)) || y.endsWith(x.substring(0, n))) return true
+    }
+    return false
 }
