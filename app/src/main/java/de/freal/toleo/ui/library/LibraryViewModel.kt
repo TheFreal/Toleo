@@ -564,8 +564,9 @@ const val RECENT_MAX = 3
  * Books for the "Also reading" shelf, never including [current] or hidden books:
  * 1. Books the user added by hand ([BookWithState.pinnedAt]), most recently added first. They stay
  *    regardless of age or earlier dismissals, and are not limited by [RECENT_MAX].
- * 2. Then books opened within the last [RECENT_MONTHS] months and not dismissed since, newest first,
- *    filling whatever is left of [RECENT_MAX] slots.
+ * 2. Then books read for a sitting of five minutes ([BookWithState.lastReadAt]) within the last
+ *    [RECENT_MONTHS] months and not dismissed since, newest first, filling whatever is left of
+ *    [RECENT_MAX] slots. Just opening a book to look at it doesn't count.
  */
 fun recentlyOpened(books: List<BookWithState>, current: BookWithState?, now: ZonedDateTime): List<BookWithState> {
     val cutoff = now.minusMonths(RECENT_MONTHS).toInstant().toEpochMilli()
@@ -573,10 +574,10 @@ fun recentlyOpened(books: List<BookWithState>, current: BookWithState?, now: Zon
     val pinned = candidates.filter { it.pinnedAt != null }.sortedByDescending { it.pinnedAt }
     val automatic = candidates
         .filter { b ->
-            val opened = b.lastOpened ?: return@filter false
-            b.pinnedAt == null && opened >= cutoff && (b.dismissedAt == null || opened > b.dismissedAt)
+            val read = b.lastReadAt ?: return@filter false
+            b.pinnedAt == null && read >= cutoff && (b.dismissedAt == null || read > b.dismissedAt)
         }
-        .sortedByDescending { it.lastOpened }
+        .sortedByDescending { it.lastReadAt }
         .take((RECENT_MAX - pinned.size).coerceAtLeast(0))
     return pinned + automatic
 }

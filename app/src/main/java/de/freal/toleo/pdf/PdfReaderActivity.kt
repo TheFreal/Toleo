@@ -17,6 +17,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import de.freal.toleo.ToleoApp
 import de.freal.toleo.ui.theme.ToleoTheme
+import de.freal.toleo.reader.trackSitting
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -35,6 +36,7 @@ class PdfReaderActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        trackSitting(viewModel.sitting) { viewModel.markRead() }
         setContent {
             // Comics read best on black, whatever the system theme.
             ToleoTheme(darkTheme = true) {

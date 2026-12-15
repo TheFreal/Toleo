@@ -30,7 +30,7 @@ data class BookEntity(
     val lastOpened: Long? = null,
     /** Order of appearance in the cloud inventory (newest first is index 0). */
     val sortIndex: Int = 0,
-    /** When the book was dismissed from "Recently opened"; it returns once [lastOpened] passes this. */
+    /** When the book was dismissed from "Also reading"; it returns once [lastReadAt] passes this. */
     val dismissedAt: Long? = null,
     /** When the user added the book to "Also reading" by hand; pinned books stay there until dismissed. */
     val pinnedAt: Long? = null,
@@ -47,6 +47,11 @@ data class BookEntity(
      * until the cloud inventory lists the same values, as it may lag behind or not reflect the edit.
      */
     @ColumnInfo(defaultValue = "0") val detailsEdited: Boolean = false,
+    /**
+     * When a single sitting in the reader last reached [de.freal.toleo.reader.ReadingSitting.LENGTH_MS];
+     * only such books join "Also reading" on their own. [lastOpened] alone also counts a quick look.
+     */
+    val lastReadAt: Long? = null,
 )
 
 /** Reading position: the Tolino `bookmark` item, one per publication. */
@@ -148,4 +153,5 @@ data class BookWithState(
     val progress: Double?,
     val finished: Boolean,
     val collections: String?,
+    val lastReadAt: Long? = null,
 )

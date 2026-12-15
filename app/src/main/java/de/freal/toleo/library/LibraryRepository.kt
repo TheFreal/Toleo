@@ -87,6 +87,7 @@ class LibraryRepository(
                     localPath = old?.localPath,
                     drm = old?.drm ?: DrmStatus.UNKNOWN,
                     lastOpened = old?.lastOpened,
+                    lastReadAt = old?.lastReadAt,
                     // The upsert rebuilds every row, so carry this over or a refresh clears all dismissals.
                     dismissedAt = old?.dismissedAt,
                     pinnedAt = old?.pinnedAt,
@@ -361,6 +362,7 @@ class LibraryRepository(
             db.annotations().move(publicationId, newId)
             db.tags().move(publicationId, newId)
             local.lastOpened?.let { db.books().setLastOpened(newId, it) }
+            local.lastReadAt?.let { db.books().setLastReadAt(newId, it) }
             db.books().setShelfState(newId, local.dismissedAt, local.pinnedAt)
             db.books().setHidden(newId, local.hidden)
             db.books().delete(publicationId)
@@ -551,7 +553,10 @@ class LibraryRepository(
 
     suspend fun markOpened(publicationId: String) = db.books().setLastOpened(publicationId, System.currentTimeMillis())
 
-    /** Hides the book from "Also reading" until it is opened again, and unpins it if it was added by hand. */
+    /** A sitting in the book reached five minutes, so it may join "Also reading". */
+    suspend fun markRead(publicationId: String) = db.books().setLastReadAt(publicationId, System.currentTimeMillis())
+
+    /** Hides the book from "Also reading" until it is read again for a sitting, and unpins it if it was added by hand. */
     suspend fun dismissFromRecent(publicationId: String) = db.books().setShelfState(publicationId, System.currentTimeMillis(), null)
 
     /** Undo for [dismissFromRecent]: puts back the values the book had before. */

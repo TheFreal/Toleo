@@ -40,6 +40,11 @@ class PdfReaderViewModel(private val container: AppContainer, private val public
     val rightToLeft = MutableStateFlow(prefs.getBoolean(PREF_RTL, false))
     val chromeVisible = MutableStateFlow(true)
 
+    /** Times the current sitting; five minutes of it put the book on "Also reading". */
+    val sitting = de.freal.toleo.reader.ReadingSitting()
+
+    suspend fun markRead() = container.library.markRead(publicationId)
+
     init {
         viewModelScope.launch {
             val result = runCatching {

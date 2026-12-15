@@ -924,7 +924,7 @@ private fun BookTile(
                             Column {
                                 Text("Dismiss")
                                 Text(
-                                    "Hidden here until you open it again",
+                                    "Hidden here until you read it again",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

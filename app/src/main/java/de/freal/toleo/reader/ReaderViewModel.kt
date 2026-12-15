@@ -125,6 +125,13 @@ class ReaderViewModel(
     /** When the current screen was first shown, for learning the reading speed. */
     private var screenShownAt = 0L
     val chromeVisible = MutableStateFlow(true)
+
+    /** Times the current sitting; five minutes of it put the book on "Also reading". */
+    val sitting = ReadingSitting()
+
+    suspend fun markRead() {
+        if (!movedToCloud) container.library.markRead(pubId)
+    }
     val panel = MutableStateFlow<ReaderPanel?>(null)
     val settingsOpen = MutableStateFlow(false)
     val editing = MutableStateFlow<AnnotationEntity?>(null)

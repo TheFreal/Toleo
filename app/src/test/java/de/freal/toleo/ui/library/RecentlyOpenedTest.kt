@@ -17,11 +17,13 @@ class RecentlyOpenedTest {
         dismissedAt: Long? = null,
         pinnedAt: Long? = null,
         hidden: Boolean = false,
+        // Most tests are about books that were read, so a five-minute sitting comes with the opening.
+        lastReadAt: Long? = lastOpened,
     ) = BookWithState(
         publicationId = id, title = id, subtitle = null, authors = "", coverUrl = null, format = "EPUB",
         localPath = null, drm = DrmStatus.NONE, isUpload = false, inCloud = true, lastOpened = lastOpened,
         sortIndex = 0, dismissedAt = dismissedAt, pinnedAt = pinnedAt, hidden = hidden, progress = null,
-        finished = false, collections = null,
+        finished = false, collections = null, lastReadAt = lastReadAt,
     )
 
     private fun ids(books: List<BookWithState>) = books.map { it.publicationId }
@@ -98,6 +100,30 @@ class RecentlyOpenedTest {
             book("shown", ago(3)),
         )
         assertEquals(listOf("shown"), ids(recentlyOpened(books, null, now)))
+    }
+
+    @Test fun openingWithoutAFiveMinuteSittingDoesNotCount() {
+        val books = listOf(
+            book("glanced", lastOpened = ago(0), lastReadAt = null),
+            book("read", lastOpened = ago(3), lastReadAt = ago(3)),
+        )
+        assertEquals(listOf("read"), ids(recentlyOpened(books, null, now)))
+    }
+
+    @Test fun ordersBySittingNotByLastGlance() {
+        val books = listOf(
+            book("glancedToday", lastOpened = ago(0), lastReadAt = ago(5)),
+            book("readYesterday", lastOpened = ago(1), lastReadAt = ago(1)),
+        )
+        assertEquals(listOf("readYesterday", "glancedToday"), ids(recentlyOpened(books, null, now)))
+    }
+
+    @Test fun dismissedBookReturnsOnlyAfterANewSitting() {
+        val books = listOf(
+            book("glancedAgain", lastOpened = ago(0), dismissedAt = ago(2), lastReadAt = ago(4)),
+            book("readAgain", lastOpened = ago(1), dismissedAt = ago(2), lastReadAt = ago(1)),
+        )
+        assertEquals(listOf("readAgain"), ids(recentlyOpened(books, null, now)))
     }
 
     @Test fun emptyWhenNothingQualifies() {

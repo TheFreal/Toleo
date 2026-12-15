@@ -57,6 +57,7 @@ class ReaderActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         // Keep the display on while reading; the flag only applies while this window is visible.
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        trackSitting(viewModel.sitting) { viewModel.markRead() }
 
         setContent {
             ReaderScreen(
