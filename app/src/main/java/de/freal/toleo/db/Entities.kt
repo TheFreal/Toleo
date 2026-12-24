@@ -4,9 +4,11 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import kotlinx.serialization.Serializable
 
 enum class DrmStatus { UNKNOWN, NONE, ADOBE, LCP }
 
+@Serializable
 @Entity(tableName = "book")
 data class BookEntity(
     @PrimaryKey val publicationId: String,
@@ -55,6 +57,7 @@ data class BookEntity(
 )
 
 /** Reading position: the Tolino `bookmark` item, one per publication. */
+@Serializable
 @Entity(tableName = "position")
 data class PositionEntity(
     @PrimaryKey val publicationId: String,
@@ -76,6 +79,7 @@ enum class AnnotationType(val tolinoType: String) {
     HIGHLIGHT("comments"),
 }
 
+@Serializable
 @Entity(
     tableName = "annotation",
     indices = [Index("publicationId"), Index(value = ["publicationId", "serverId"]), Index("transientId")],
@@ -106,6 +110,7 @@ data class AnnotationEntity(
 }
 
 /** Collection membership and the "finished" flag, both Tolino `tags`. */
+@Serializable
 @Entity(tableName = "tag", indices = [Index("publicationId")])
 data class TagEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,

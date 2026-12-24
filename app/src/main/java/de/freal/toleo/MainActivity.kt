@@ -5,14 +5,18 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavController
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import de.freal.toleo.library.IncomingFile
+import de.freal.toleo.stats.ActivityLog
+import de.freal.toleo.stats.EventType
 import de.freal.toleo.sync.SyncWorker
 import de.freal.toleo.ui.account.AccountScreen
 import de.freal.toleo.ui.account.AccountViewModel
@@ -45,6 +49,7 @@ class MainActivity : ComponentActivity() {
     /** A tap on the home screen widget: the library opens that book once it is up. */
     private fun handleWidgetIntent(intent: android.content.Intent?) {
         val id = intent?.getStringExtra(de.freal.toleo.widget.CurrentBookWidget.EXTRA_OPEN_BOOK) ?: return
+        ActivityLog.log(EventType.WIDGET_OPENED, id)
         (application as ToleoApp).container.openRequest.value = id
     }
 
@@ -93,6 +98,7 @@ private object Routes {
     const val LIBRARY = "library"
     const val ACCOUNT = "account?problem={problem}"
     const val KINDLE_IMPORT = "kindle-import"
+    const val STATS = "stats"
     fun account(problem: String? = null) = "account?problem=" + android.net.Uri.encode(problem.orEmpty())
 }
 
@@ -105,12 +111,20 @@ private fun ToleoNav(container: AppContainer) {
         !session.deviceRegistered -> Routes.account("Device not registered")
         else -> Routes.LIBRARY
     }
+    DisposableEffect(nav) {
+        val listener = NavController.OnDestinationChangedListener { _, destination, _ ->
+            ActivityLog.log(EventType.SCREEN, null, "screen" to destination.route?.substringBefore('?'))
+        }
+        nav.addOnDestinationChangedListener(listener)
+        onDispose { nav.removeOnDestinationChangedListener(listener) }
+    }
     NavHost(nav, startDestination = if (start.startsWith("account")) Routes.ACCOUNT else start) {
         composable(Routes.LOGIN) {
             val context = androidx.compose.ui.platform.LocalContext.current
             LoginScreen(
                 container = container,
                 onLoggedIn = {
+                    ActivityLog.log(EventType.SIGNED_IN)
                     SyncWorker.schedulePeriodic(context.applicationContext)
                     nav.navigateClearing(Routes.LIBRARY)
                 },
@@ -137,7 +151,9 @@ private fun ToleoNav(container: AppContainer) {
                 onBack = { if (!nav.popBackStack()) nav.navigateClearing(Routes.LIBRARY) },
                 onRegistered = { nav.navigateClearing(Routes.LIBRARY) },
                 onKindleImport = { nav.navigate(Routes.KINDLE_IMPORT) },
+                onStats = { nav.navigate(Routes.STATS) },
                 onLoggedOut = {
+                    ActivityLog.log(EventType.SIGNED_OUT)
                     SyncWorker.cancelAll(context.applicationContext)
                     nav.navigateClearing(Routes.LOGIN)
                 },
@@ -146,6 +162,10 @@ private fun ToleoNav(container: AppContainer) {
         composable(Routes.KINDLE_IMPORT) {
             val vm = viewModel { de.freal.toleo.ui.kindle.KindleImportViewModel(container) }
             de.freal.toleo.ui.kindle.KindleImportScreen(vm = vm, onBack = { nav.popBackStack() })
+        }
+        composable(Routes.STATS) {
+            val vm = viewModel { de.freal.toleo.ui.stats.StatsViewModel(container) }
+            de.freal.toleo.ui.stats.StatsScreen(vm = vm, onBack = { nav.popBackStack() })
         }
     }
 }

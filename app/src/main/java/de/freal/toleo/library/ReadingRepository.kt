@@ -4,6 +4,9 @@ import de.freal.toleo.db.AnnotationEntity
 import de.freal.toleo.db.AnnotationType
 import de.freal.toleo.db.PositionEntity
 import de.freal.toleo.db.ToleoDatabase
+import de.freal.toleo.stats.ActivityLog
+import de.freal.toleo.stats.EventType
+import de.freal.toleo.stats.newEvent
 import org.readium.r2.shared.publication.Locator
 import java.util.UUID
 
@@ -63,6 +66,7 @@ class ReadingRepository(private val db: ToleoDatabase) {
             dirty = true,
         )
         db.annotations().upsert(a)
+        logAt(EventType.HIGHLIGHT_ADDED, publicationId, a.progress)
         return a
     }
 
@@ -82,7 +86,11 @@ class ReadingRepository(private val db: ToleoDatabase) {
                 dirty = true,
             ),
         )
+        logAt(EventType.BOOKMARK_ADDED, publicationId, locator.locations.totalProgression)
     }
+
+    private fun logAt(type: EventType, publicationId: String, progress: Double?) =
+        ActivityLog.add(newEvent(type, System.currentTimeMillis(), publicationId, progress = progress))
 
     suspend fun updateAnnotation(id: String, note: String?, color: Int) {
         val a = db.annotations().get(id) ?: return
@@ -96,11 +104,13 @@ class ReadingRepository(private val db: ToleoDatabase) {
                 dirty = a.dirty || noteChanged,
             ),
         )
+        ActivityLog.log(EventType.ANNOTATION_EDITED, a.publicationId, "note" to noteChanged, "color" to (color != a.color))
     }
 
     suspend fun deleteAnnotation(id: String) {
         val a = db.annotations().get(id) ?: return
         db.annotations().upsert(a.copy(deleted = true, dirty = true, modified = System.currentTimeMillis()))
+        ActivityLog.log(EventType.ANNOTATION_DELETED, a.publicationId, "type" to a.type.name)
     }
 
     /** Stores a locator resolved from Tolino positions, without marking the row dirty. */

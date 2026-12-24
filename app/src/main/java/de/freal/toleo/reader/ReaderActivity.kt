@@ -18,6 +18,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import de.freal.toleo.ToleoApp
+import de.freal.toleo.stats.trackReading
 import de.freal.toleo.sync.SyncWorker
 import kotlinx.coroutines.launch
 import org.readium.r2.navigator.epub.EpubNavigatorFragment
@@ -58,6 +59,7 @@ class ReaderActivity : AppCompatActivity() {
         // Keep the display on while reading; the flag only applies while this window is visible.
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         trackSitting(viewModel.sitting) { viewModel.markRead() }
+        trackReading(viewModel.recorder)
 
         setContent {
             ReaderScreen(

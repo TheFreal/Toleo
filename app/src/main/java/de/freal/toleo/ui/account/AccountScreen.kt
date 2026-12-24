@@ -103,6 +103,7 @@ fun AccountScreen(
     onBack: () -> Unit,
     onRegistered: () -> Unit,
     onKindleImport: () -> Unit,
+    onStats: () -> Unit,
     onLoggedOut: () -> Unit,
 ) {
     val devices by vm.devices.collectAsState()
@@ -158,6 +159,7 @@ fun AccountScreen(
                         OutlinedButton(onClick = { confirmLogout = true }) { Text("Sign out") }
                     }
                     OutlinedButton(onClick = onKindleImport, enabled = session?.deviceRegistered == true) { Text("Import Kindle highlights") }
+                    OutlinedButton(onClick = onStats) { Text("Reading statistics") }
                     message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Devices on this account", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -166,6 +168,7 @@ fun AccountScreen(
                 }
             }
             item(key = "shop") { ShopAccessSection(vm.container, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+            item(key = "backup") { BackupSection(vm.container, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
             item(key = "diag") { DiagnosticsSection() }
             items(devices, key = { it.id }) { d ->
                 Box(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
@@ -199,7 +202,7 @@ fun AccountScreen(
         AlertDialog(
             onDismissRequest = { confirmLogout = false },
             title = { Text("Sign out?") },
-            text = { Text("Downloaded books and unsynced changes on this phone will be removed. Your cloud library is not affected.") },
+            text = { Text("Downloaded books and unsynced changes on this phone will be removed. Your cloud library and your reading statistics are not affected.") },
             confirmButton = { TextButton(onClick = { confirmLogout = false; vm.logout(onLoggedOut) }) { Text("Sign out") } },
             dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("Cancel") } },
         )

@@ -2,6 +2,8 @@ package de.freal.toleo
 
 import android.app.Application
 import androidx.glance.appwidget.updateAll
+import de.freal.toleo.stats.ActivityLog
+import de.freal.toleo.stats.AppVisits
 import de.freal.toleo.sync.SyncWorker
 import de.freal.toleo.widget.CurrentBookWidget
 import kotlinx.coroutines.launch
@@ -12,6 +14,8 @@ class ToleoApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        ActivityLog.start(this)
+        registerActivityLifecycleCallbacks(AppVisits())
         container = AppContainer(this)
         container.shopAccess.applyProxy()
         if (container.auth.isLoggedIn) SyncWorker.schedulePeriodic(this)

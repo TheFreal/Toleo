@@ -13,6 +13,10 @@ import androidx.work.WorkManager
 import kotlinx.coroutines.CancellationException
 import de.freal.toleo.popular.PopularHighlight
 import de.freal.toleo.popular.PopularHighlights
+import de.freal.toleo.stats.ActivityLog
+import de.freal.toleo.stats.EventType
+import de.freal.toleo.stats.Place
+import de.freal.toleo.stats.ReadingRecorder
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -129,6 +133,19 @@ class ReaderViewModel(
     /** Times the current sitting; five minutes of it put the book on "Also reading". */
     val sitting = ReadingSitting()
 
+    /** Measures this reading for the activity log and the statistics. */
+    val recorder = ReadingRecorder(
+        pubId, title, session.book.authors, session.book.format,
+        settings = {
+            prefsStore.current.value.let { p ->
+                de.freal.toleo.stats.detailJson(
+                    "fontSize" to p.fontSize, "lineHeight" to p.lineHeight, "theme" to p.theme.name,
+                    "pageLayout" to p.pageLayout.name, "scroll" to p.scroll,
+                )
+            }
+        },
+    )
+
     suspend fun markRead() {
         if (!movedToCloud) container.library.markRead(pubId)
     }
@@ -238,6 +255,7 @@ class ReaderViewModel(
         searchJob?.cancel()
         searchMark.value = null
         if (q.isEmpty()) { search.value = SearchUi(); return }
+        ActivityLog.log(EventType.SEARCH, pubId, "query" to q)
         search.value = SearchUi(query = q, running = true)
         val tocHrefs = toc.map { it.link.url().toString() to it.title }
         searchJob = viewModelScope.launch {
@@ -533,12 +551,19 @@ class ReaderViewModel(
     val returnPoint = MutableStateFlow<Locator?>(null)
 
     private fun markJump() {
+        logJump()
         if (returnPoint.value == null) returnPoint.value = locator.value
+    }
+
+    private fun logJump() {
+        recorder.jump()
+        ActivityLog.log(EventType.JUMP, pubId)
     }
 
     fun returnToPoint() {
         val loc = returnPoint.value ?: return
         returnPoint.value = null
+        logJump()
         navigator?.go(loc, animated = false)
     }
 
@@ -595,6 +620,13 @@ class ReaderViewModel(
             columns = (num("cols")?.toInt() ?: 1).coerceIn(1, 2),
             chars = num("chars")?.toInt() ?: 0,
         )
+        locator.value?.let { loc ->
+            val index = session.publication.readingOrder.indexOfFirst { it.url().toString() == href }
+            // The view may have moved on to another chapter while it was measured; the next call reports that one.
+            if (index >= 0 && loc.href.toString() == href) {
+                recorder.show(Place(index, loc.locations.progression ?: 0.0, layout.chars, loc.locations.totalProgression))
+            }
+        }
         learnSpeed(chapterLayout.value, layout)
         chapterLayout.value = layout
     }

@@ -71,6 +71,9 @@ interface PositionDao {
     @Upsert
     suspend fun upsert(position: PositionEntity)
 
+    @Query("SELECT * FROM position")
+    suspend fun all(): List<PositionEntity>
+
     @Query("SELECT * FROM position WHERE dirty = 1")
     suspend fun dirty(): List<PositionEntity>
 
@@ -96,6 +99,9 @@ interface AnnotationDao {
     @Query("SELECT * FROM annotation WHERE transientId = :transientId LIMIT 1")
     suspend fun byTransientId(transientId: String): AnnotationEntity?
 
+    @Query("SELECT * FROM annotation")
+    suspend fun all(): List<AnnotationEntity>
+
     @Query("SELECT * FROM annotation WHERE dirty = 1")
     suspend fun dirty(): List<AnnotationEntity>
 
@@ -120,6 +126,9 @@ interface TagDao {
 
     @Query("SELECT * FROM tag WHERE publicationId = :pubId AND name = :name LIMIT 1")
     suspend fun byName(pubId: String, name: String): TagEntity?
+
+    @Query("SELECT * FROM tag")
+    suspend fun all(): List<TagEntity>
 
     @Query("SELECT * FROM tag WHERE dirty = 1")
     suspend fun dirty(): List<TagEntity>

@@ -11,6 +11,8 @@ import de.freal.toleo.db.BookEntity
 import de.freal.toleo.db.DrmStatus
 import de.freal.toleo.db.TagEntity
 import de.freal.toleo.db.ToleoDatabase
+import de.freal.toleo.stats.ActivityLog
+import de.freal.toleo.stats.EventType
 import de.freal.toleo.sync.SyncWorker
 import de.freal.toleo.tolino.RemoteBookRef
 import de.freal.toleo.tolino.TolinoApi
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -119,13 +122,19 @@ class LibraryRepository(
             api.download(info.contentUrl, dest) { p -> _downloads.update { it + (publicationId to p) } }
             db.books().setLocal(publicationId, dest.absolutePath, DrmInspector.inspect(dest))
             if (book.localCover == null) takeOwnCover(publicationId)
+            ActivityLog.log(EventType.DOWNLOADED, publicationId, "title" to book.title)
             dest
         } finally {
             _downloads.update { it - publicationId }
         }
     }
 
-    suspend fun removeDownload(publicationId: String) = withContext(Dispatchers.IO) {
+    suspend fun removeDownload(publicationId: String) {
+        deleteDownload(publicationId)
+        ActivityLog.log(EventType.DOWNLOAD_REMOVED, publicationId)
+    }
+
+    private suspend fun deleteDownload(publicationId: String) = withContext(Dispatchers.IO) {
         db.books().get(publicationId)?.localPath?.let { File(it).delete() }
         db.books().setLocal(publicationId, null, DrmStatus.UNKNOWN)
     }
@@ -188,6 +197,7 @@ class LibraryRepository(
                     ?.let { "Uploaded, but the title and author couldn't be set: ${it.message}. Try “Edit details”." }
             } else null
             finishCover(book, cover, isPdf)
+            ActivityLog.log(EventType.UPLOADED, book.publicationId, "title" to (edits?.title ?: book.title))
             UploadResult(db.books().get(book.publicationId) ?: book, warning)
         } finally {
             file.delete()
@@ -224,6 +234,7 @@ class LibraryRepository(
             require(book.isUpload && book.deliverableId != null) { "Only your own uploads can be edited" }
             if (edits != EpubMeta(book.title, book.authors, book.publisher.orEmpty())) setCloudDetails(book, edits)
             if (cover != null) applyCover(book, cover, toCloud = true)
+            ActivityLog.log(EventType.DETAILS_EDITED, publicationId, "title" to edits.title, "cover" to (cover != null))
         } finally {
             cover?.delete()
         }
@@ -369,6 +380,8 @@ class LibraryRepository(
         }
         file.delete()
         deleteOwnCover(publicationId)
+        ActivityLog.move(publicationId, newId)
+        ActivityLog.log(EventType.UPLOADED, newId, "title" to uploaded.title)
         return newId
     }
 
@@ -397,9 +410,10 @@ class LibraryRepository(
             if (e.status != STATUS_NOT_IN_BOOKSHELF) throw e
         }
         recentlyDeleted[publicationId] = System.currentTimeMillis()
-        removeDownload(publicationId)
+        deleteDownload(publicationId)
         deleteOwnCover(publicationId)
         db.books().delete(publicationId)
+        ActivityLog.log(EventType.DELETED, publicationId, "title" to book.title)
     }
 
     /**
@@ -427,7 +441,24 @@ class LibraryRepository(
         val updated = book.copy(localPath = dest.absolutePath, drm = DrmInspector.inspect(dest))
         db.books().upsert(listOf(updated))
         if (updated.localCover == null) takeOwnCover(id)
+        ActivityLog.log(EventType.IMPORTED, id, "title" to updated.title)
         updated
+    }
+
+    /** The files of local-only books, which exist nowhere but on this phone and so belong in a backup. */
+    suspend fun localBooks(): List<Pair<BookEntity, File>> = db.books().all()
+        .filter { it.publicationId.startsWith(LOCAL_PREFIX) }
+        .mapNotNull { book -> book.localPath?.let(::File)?.takeIf { it.exists() }?.let { book to it } }
+
+    /** Puts a local-only book from a backup back, with its [file] contents. A copy that is still here is kept. */
+    suspend fun restoreLocal(book: BookEntity, file: InputStream): Boolean = withContext(Dispatchers.IO) {
+        require(book.publicationId.startsWith(LOCAL_PREFIX)) { "Not a local book" }
+        if (db.books().get(book.publicationId)?.localPath?.let { File(it).exists() } == true) return@withContext false
+        val dest = File(booksDir, safeName(book.publicationId) + ".epub")
+        dest.outputStream().use { file.copyTo(it) }
+        db.books().upsert(listOf(book.copy(localPath = dest.absolutePath, drm = DrmInspector.inspect(dest), localCover = null)))
+        takeOwnCover(book.publicationId)
+        true
     }
 
     /** Drops a local-only book again, e.g. a DRM-protected file that [importLocal] took in but Toleo can't read. */
@@ -514,6 +545,12 @@ class LibraryRepository(
             finished && existing != null && existing.deleted -> tags.upsert(existing.copy(deleted = false, dirty = existing.serverId == null))
             !finished && existing != null -> tags.upsert(existing.copy(deleted = true, dirty = true))
         }
+        if (finished != (existing != null && !existing.deleted)) {
+            ActivityLog.log(
+                if (finished) EventType.FINISHED else EventType.UNFINISHED, publicationId,
+                "title" to db.books().get(publicationId)?.title,
+            )
+        }
         SyncWorker.syncSoon(context)
     }
 
@@ -548,6 +585,10 @@ class LibraryRepository(
                 }
             }
         }
+        ActivityLog.log(
+            EventType.COLLECTIONS_CHANGED, null,
+            "books" to publicationIds.size, "added" to add.joinToString(), "removed" to remove.joinToString(),
+        )
         SyncWorker.syncSoon(context)
     }
 
@@ -557,17 +598,26 @@ class LibraryRepository(
     suspend fun markRead(publicationId: String) = db.books().setLastReadAt(publicationId, System.currentTimeMillis())
 
     /** Hides the book from "Also reading" until it is read again for a sitting, and unpins it if it was added by hand. */
-    suspend fun dismissFromRecent(publicationId: String) = db.books().setShelfState(publicationId, System.currentTimeMillis(), null)
+    suspend fun dismissFromRecent(publicationId: String) {
+        db.books().setShelfState(publicationId, System.currentTimeMillis(), null)
+        ActivityLog.log(EventType.SHELF_DISMISSED, publicationId)
+    }
 
     /** Undo for [dismissFromRecent]: puts back the values the book had before. */
     suspend fun restoreShelfState(publicationId: String, dismissedAt: Long?, pinnedAt: Long?) =
         db.books().setShelfState(publicationId, dismissedAt, pinnedAt)
 
     /** Moves the book out of the Library into the collapsed "Hidden" list, or back. Local only. */
-    suspend fun setHidden(publicationId: String, hidden: Boolean) = db.books().setHidden(publicationId, hidden)
+    suspend fun setHidden(publicationId: String, hidden: Boolean) {
+        db.books().setHidden(publicationId, hidden)
+        ActivityLog.log(if (hidden) EventType.HIDDEN else EventType.UNHIDDEN, publicationId)
+    }
 
     /** Adds the book to "Also reading" by hand. */
-    suspend fun pinToRecent(publicationId: String) = db.books().setPinnedAt(publicationId, System.currentTimeMillis())
+    suspend fun pinToRecent(publicationId: String) {
+        db.books().setPinnedAt(publicationId, System.currentTimeMillis())
+        ActivityLog.log(EventType.SHELF_ADDED, publicationId)
+    }
 
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         db.clearAllTables()

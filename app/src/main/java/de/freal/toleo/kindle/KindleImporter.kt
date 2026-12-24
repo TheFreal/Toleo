@@ -10,6 +10,8 @@ import de.freal.toleo.library.ReadingRepository
 import de.freal.toleo.library.ReadiumServices
 import de.freal.toleo.position.FuzzyLocator
 import de.freal.toleo.position.PositionMapper
+import de.freal.toleo.stats.ActivityLog
+import de.freal.toleo.stats.EventType
 import java.io.File
 
 /** Outcome for one Kindle book. */
@@ -84,6 +86,7 @@ class KindleImporter(
                 imported++
             }
             onProgress(kindle.highlights.size, kindle.highlights.size)
+            ActivityLog.log(EventType.KINDLE_IMPORT, target.publicationId, "imported" to imported, "title" to target.title)
             return ImportReport(kindle.title, target.publicationId, imported, already, notFound, kindle.looseNotes)
         } finally {
             publication.close()

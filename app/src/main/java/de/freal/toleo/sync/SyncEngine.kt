@@ -7,6 +7,8 @@ import de.freal.toleo.db.PositionEntity
 import de.freal.toleo.db.SyncStateEntity
 import de.freal.toleo.db.TagEntity
 import de.freal.toleo.db.ToleoDatabase
+import de.freal.toleo.stats.ActivityLog
+import de.freal.toleo.stats.EventType
 import de.freal.toleo.tolino.NeedsLoginException
 import de.freal.toleo.tolino.TokenStore
 import de.freal.toleo.tolino.TolinoApi
@@ -91,6 +93,10 @@ class SyncEngine(
             SyncStatus.Failed(e.message ?: e.javaClass.simpleName)
         }
         _status.value = result
+        when (result) {
+            is SyncStatus.Failed -> ActivityLog.log(EventType.SYNC_FAILED, null, "error" to result.message)
+            else -> ActivityLog.log(EventType.SYNCED)
+        }
         result
     }
 

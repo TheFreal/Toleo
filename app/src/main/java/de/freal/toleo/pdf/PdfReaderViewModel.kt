@@ -6,6 +6,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import de.freal.toleo.AppContainer
 import de.freal.toleo.db.PositionEntity
+import de.freal.toleo.stats.Place
+import de.freal.toleo.stats.ReadingRecorder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,6 +47,9 @@ class PdfReaderViewModel(private val container: AppContainer, private val public
 
     suspend fun markRead() = container.library.markRead(publicationId)
 
+    /** Measures this reading for the activity log and the statistics; set once the book is loaded. */
+    val recorder = MutableStateFlow<ReadingRecorder?>(null)
+
     init {
         viewModelScope.launch {
             val result = runCatching {
@@ -52,6 +57,7 @@ class PdfReaderViewModel(private val container: AppContainer, private val public
                     val book = container.db.books().get(publicationId) ?: error("This book is no longer in your library")
                     val file = book.localPath?.let(::File)?.takeIf { it.exists() } ?: error("The PDF isn't on this device")
                     val doc = PdfDocument.open(file)
+                    recorder.value = ReadingRecorder(publicationId, book.title, book.authors, book.format)
                     val position = container.db.positions().get(publicationId)
                     val saved = position?.locatorJson?.let { runCatching { JSONObject(it).optInt(KEY_PAGE, -1) }.getOrNull() }
                         ?.takeIf { it >= 0 }
@@ -85,6 +91,7 @@ class PdfReaderViewModel(private val container: AppContainer, private val public
     fun savePage(page: Int) {
         val count = _state.value.document?.pageCount ?: return
         val progress = if (count <= 1) 1.0 else page.toDouble() / (count - 1)
+        recorder.value?.show(Place(resource = 0, progression = progress, chars = 0, total = progress))
         container.appScope.launch {
             val old = container.db.positions().get(publicationId)
             container.db.positions().upsert(
